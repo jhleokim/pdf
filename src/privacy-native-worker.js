@@ -90,10 +90,58 @@ export async function process(data,progress=()=>{}){
   }finally{doc.destroy();M.emptyStore();}
 }
 
+// Line text editing (issue #68): remove only the glyphs inside each edited
+// line band. Images, vector art and text outside the band stay untouched; the
+// document is rewritten in full so the old content stream is not retained.
+function glyphsIn(page,rect){
+  const text=page.toStructuredText();let count=0;
+  const [x1,y1,x2,y2]=rect,pad=y2-y1;
+  try{text.walk({onChar(c,origin,font,size,q){
+    if(!String(c).trim())return;
+    const cx=(q[0]+q[2]+q[4]+q[6])/4,cy=(q[1]+q[3]+q[5]+q[7])/4;
+    if(cx>=x1&&cx<=x2&&cy>=y1-pad&&cy<=y2+pad)count++;
+  }});}finally{text.destroy();}
+  return count;
+}
+export async function eraseText(data,progress=()=>{}){
+  const doc=M.Document.openDocument(data.bytes,'application/pdf');
+  try{
+    if(!doc.isPDF())throw Error('PDF 문서가 아닙니다.');doc.disableJS();
+    const trailer=doc.getTrailer(),root=trailer.get('Root'),layers=root.get('OCProperties');
+    try{if(!layers.isNull())throw Error('레이어 표시 설정이 있는 PDF의 글자는 고칠 수 없습니다.');}
+    finally{layers.destroy();root.destroy();trailer.destroy();}
+    if(data.masks.length!==doc.countPages())throw Error('글자 고치기 페이지 대응이 일치하지 않습니다.');
+    let erased=0,pages=0;
+    for(let i=0;i<data.masks.length;i++){
+      const rects=data.masks[i];if(rects.length){
+        const page=doc.loadPage(i);
+        try{
+          const [x,y,r,b]=page.getBounds(),w=r-x,h=b-y,boxes=[];
+          for(const rect of rects){
+            if(rect.length!==4||!rect.every(Number.isFinite)||rect[2]<=0||rect[3]<=0)throw Error('잘못된 글자 고치기 영역입니다.');
+            const [nx,ny,nw,nh]=rect,x1=Math.max(0,nx),y1=Math.max(0,ny),x2=Math.min(1,nx+nw),y2=Math.min(1,ny+nh);
+            if(x2<=x1||y2<=y1)throw Error('글자 고치기 영역이 페이지 밖에 있습니다.');
+            const box=[x+x1*w,y+y1*h,x+x2*w,y+y2*h],found=glyphsIn(page,box);
+            if(!found)throw Error((i+1)+'쪽에서 고칠 줄의 원래 글자를 찾지 못해 저장하지 않았습니다.');
+            boxes.push(box);erased+=found;
+            const a=page.createAnnotation('Redact');try{a.setRect(box);a.update();}finally{a.destroy();}
+          }
+          page.applyRedactions(false,M.PDFPage.REDACT_IMAGE_NONE,M.PDFPage.REDACT_LINE_ART_NONE,M.PDFPage.REDACT_TEXT_REMOVE);
+          for(const box of boxes)if(glyphsIn(page,box))throw Error((i+1)+'쪽의 원래 글자를 완전히 지우지 못해 저장하지 않았습니다.');
+          pages++;
+        }finally{page.destroy();}
+      }
+      progress(i+1,data.masks.length);await new Promise(r=>setTimeout(r,0));
+    }
+    const out=doc.saveToBuffer('garbage=2,compress=yes');
+    try{return {bytes:out.asUint8Array().slice(),erased,pages};}finally{out.destroy();}
+  }finally{doc.destroy();M.emptyStore();}
+}
+
 if(typeof WorkerGlobalScope!=='undefined'){
   self.onmessage=async({data})=>{
     try{const progress=(done,total)=>postMessage({id:data.id,done,total});
-      const result=data.operation==='placements'?await imagePlacements(data.bytes,progress):await process(data,progress);
+      const result=data.operation==='placements'?await imagePlacements(data.bytes,progress):data.operation==='erase-text'?await eraseText(data,progress):await process(data,progress);
       postMessage({id:data.id,result},result.bytes?[result.bytes.buffer]:[]);}
     catch(e){postMessage({id:data.id,error:e.message||String(e)});}
   };

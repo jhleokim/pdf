@@ -22,16 +22,19 @@ function syncTextControls(){
 }
 async function relayoutText(a){
   const {font}=await PDFMarkupText.load(a.font);
+  // A corrected PDF line stays one line: breaks become spaces (same length).
+  if(a.lineEdit)a.text=String(a.text).replace(/[\r\n]/g,' ');
   PDFMarkupText.cleanBold(a);a.text=PDFMarkupText.clean(a.text);
-  const layout=PDFMarkupText.layout(font,a.text,a.fontSize,a.lineGap,a.maxWidth||a.pageWidth-16);
+  const layout=PDFMarkupText.layout(font,a.text,a.fontSize,a.lineGap,a.lineEdit?Infinity:a.maxWidth||a.pageWidth-16);
   if(layout.height>a.pageHeight-16)throw Error('텍스트가 페이지보다 깁니다. 글씨 크기를 줄이거나 텍스트 상자를 나누어 주세요.');
   a.textLayout=layout;a.nw=layout.width/a.pageWidth;a.nh=layout.height/a.pageHeight;
   a.nx=clamp(a.nx,0,Math.max(0,1-a.nw));a.ny=clamp(a.ny,0,Math.max(0,1-a.nh));
+  if(a.lineEdit)PDFLineEdit.fit(a,layout);
 }
 function positionTextEditor(){
   if(typeof positionTextEditorPanel==='function')return positionTextEditorPanel();
 }
-async function openTextEditor(point,existing){
+async function openTextEditor(point,existing,draft=null){
   if(textOpening||document.body.classList.contains('is-busy'))return;
   if(textEditPending){await textUpdate;if(textOpening||document.body.classList.contains('is-busy'))return;}
   if(!finishTextEdit(true))return;
@@ -47,7 +50,7 @@ async function openTextEditor(point,existing){
     if(!current())return;
     if(typeof prepareInlineTextView==='function')await prepareInlineTextView(page,existing?.fontSize||textStyle.fontSize,vp.width*unit);
     if(!current())return;
-    const a=existing||{id:'a'+(++annoUidSeq),shape:'text',...textStyle,text:'',boldRanges:[],nx:point.x,ny:point.y,pageWidth:vp.width*unit,pageHeight:vp.height*unit,maxWidth:Math.max(textStyle.fontSize*2,Math.min(vp.width*unit*.72,vp.width*unit*(1-point.x)-12))};
+    const a=existing||draft||{id:'a'+(++annoUidSeq),shape:'text',...textStyle,text:'',boldRanges:[],nx:point.x,ny:point.y,pageWidth:vp.width*unit,pageHeight:vp.height*unit,maxWidth:Math.max(textStyle.fontSize*2,Math.min(vp.width*unit*.72,vp.width*unit*(1-point.x)-12))};
     if(!existing&&isMobile())a.maxWidth=Math.min(a.maxWidth,Math.max(textStyle.fontSize*2,($('pvBody').clientWidth-40)*a.pageWidth/$('pvCanvas').clientWidth));
     const snapshot=existing?{bold:false,boldRanges:[],italic:false,strike:false,...structuredClone(a)}:null;
     if(typeof flushTextHistory==='function')flushTextHistory();
@@ -70,13 +73,16 @@ function finishTextEdit(apply){
   if(apply&&textEditPending)return false;
   if(apply&&$('textError').textContent){$('textInput').focus();return false;}
   if(apply&&typeof textComposing!=='undefined'&&textComposing)return false;
-  if(snapshot&&(!apply||!a.text.trim()))Object.assign(a,snapshot);
-  else if(!apply||!a.text.trim()){const i=page.annots.indexOf(a);if(i>=0)page.annots.splice(i,1);if(selAnno===a.id)selAnno=null;}
+  // A corrected line restored to its original text and style is no edit at all.
+  const unchanged=apply&&!!a.lineEdit&&typeof PDFLineEdit!=='undefined'&&PDFLineEdit.unchanged(a);
+  if(snapshot&&!unchanged&&(!apply||!a.text.trim()))Object.assign(a,snapshot);
+  else if(unchanged||!apply||!a.text.trim()){const i=page.annots.indexOf(a);if(i>=0)page.annots.splice(i,1);if(selAnno===a.id)selAnno=null;}
   textChangeRevision++;textEditPending=false;pendingTextChanges.delete(a);
   textEditing=null;
   if(typeof closeTextEditorUI==='function')closeTextEditorUI();
   $('textEditor').hidden=true;$('textApply').disabled=false;renderAnnots();syncCounts();
   if(typeof finishTextHistory==='function')finishTextHistory(session,apply);
+  if(a.lineEdit&&typeof resumeLineEditMode==='function')resumeLineEditMode();
   return true;
 }
 let textChangeRevision=0;

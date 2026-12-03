@@ -1301,6 +1301,12 @@ body[data-mode=pro].pro-preview-open .pfoot{height:30px;font-size:9px}
 @media(prefers-reduced-motion:reduce){.blank-page-ghost,.blank-insertion{transition:none!important;animation:none!important}}
 
 .app-version{background:transparent;border:0;padding:3px 4px;cursor:pointer;pointer-events:auto}.app-version:hover{color:var(--ink-2)}
+
+/* 글자 고치기: editable lines (solid) and lines that cannot be edited (dashed). */
+#pvOverlay.line-edit-mode{cursor:text}
+#pvOverlay .line-edit-guide{fill:#0a8f8312;stroke:#0a8f83;stroke-width:1.5px;vector-effect:non-scaling-stroke;pointer-events:none}
+#pvOverlay .line-edit-guide.blocked{fill:none;stroke:#8a9191;stroke-dasharray:4 3}
+#pvOverlay .line-edit-cover{pointer-events:none}
 .pdf-save-dialog{box-sizing:border-box;position:fixed;inset:0;margin:auto;width:min(444px,calc(100vw - 32px));max-height:calc(100dvh - 32px);padding:0;border:1px solid var(--line-2);border-radius:7px;background:var(--surface);color:var(--ink);box-shadow:var(--sh-3);overflow:auto}
 .pdf-print-frame{position:fixed;left:0;bottom:0;width:1px;height:1px;border:0;opacity:0;pointer-events:none}
 #printStatus{margin:0;font-size:14px;line-height:1.6}.print-pdf-link{display:inline-flex;align-items:center;min-height:36px;margin-top:8px;font-size:12px;color:var(--accent-ink);text-underline-offset:3px}
@@ -1631,6 +1637,7 @@ body[data-mode=pro].pro-preview-open .pfoot{height:30px;font-size:9px}
       <button class="ab-tool active" data-tool="none" title="선택 및 이동 · V" aria-label="선택 및 이동"><svg class="ic"><use href="#i-cursor"/></svg></button>
       <button class="ab-tool named-tool" data-tool="text" title="텍스트 추가 · T" aria-label="텍스트 추가"><svg class="ic"><use href="#i-text"/></svg><span>텍스트</span></button>
       <button class="ab-tool named-tool" data-tool="highlight" title="형광펜 · H" aria-label="형광펜"><svg class="ic"><use href="#i-highlight"/></svg><span>형광펜</span></button>
+      <button class="ab-tool named-tool" data-tool="textfix" title="글자 고치기 · E (글자를 고를 수 있는 PDF의 줄 수정)" aria-label="글자 고치기"><svg class="ic"><use href="#i-text-fix"/></svg><span>글자 고치기</span></button>
     </div>
     <span class="markup-separator" aria-hidden="true"></span>
     <div class="ab-group" role="group" aria-label="도형·이미지">
@@ -1682,6 +1689,7 @@ body[data-mode=pro].pro-preview-open .pfoot{height:30px;font-size:9px}
   </div></div>
   <p id="annoImageHint" class="annotation-hint" hidden>드래그하여 이미지 배치</p>
   <p id="annoToolHint" class="annotation-hint" hidden></p>
+  <p id="lineEditHint" class="annotation-hint" role="status" hidden></p>
   <span class="markup-idle" id="markupIdle">문서에서 편집할 위치를 선택하세요.</span>
   </div>
   <p id="textError" class="inline-text-error" role="alert"></p>
@@ -2498,7 +2506,7 @@ function syncPageThumbnail(p){
   const annotations=p.annots||[],signature=JSON.stringify(annotations);
   if(thumbnailSignatures.get(overlay)===signature)return;
   const c=p.el.querySelector('.page-thumbnail canvas');
-  overlay.replaceChildren(...annotations.map(a=>annoToSVG(a,c.width,c.height)));
+  overlay.replaceChildren(...annotations.map(a=>annoToSVG(a,c.width,c.height,p.rotation)));
   thumbnailSignatures.set(overlay,signature);
 }
 
@@ -2587,6 +2595,7 @@ async function showPreview(p){
   pvPointWidth=probe.width*(page.userUnit||1);
   layoutOverlay(c.width, c.height);
   renderAnnots();
+  if(typeof syncLineEditMode==='function')syncLineEditMode();
   if(typeof renderHighlightLayer==='function')await renderHighlightLayer(page,page.getViewport({scale:c.clientWidth/probe.width,rotation:rot}),my);
 }
 function setZoom(z){
@@ -2660,10 +2669,11 @@ function fixAspect(a, w, h){
   a.nh = (px / st.ratio) / h;
 }
 
-function annoToSVG(a, w, h){
+function annoToSVG(a, w, h, rotation=0){
   if(a.shape==='arrow')return PDFArrow.svg(a,w,h);
   if(a.shape==='highlight'&&a.quads)return highlightToSVG(a,w,h);
-  if(a.shape==='text')return PDFMarkupText.svg(a,w,h);
+  // Corrected PDF lines are stored in the source orientation and follow rotation.
+  if(a.shape==='text')return a.lineEdit?PDFLineEdit.svg(a,w,h,rotation):PDFMarkupText.svg(a,w,h);
   const x = a.nx*w, y = a.ny*h, bw = a.nw*w, bh = a.nh*h;
   let el;
   if(a.shape === 'image'){
@@ -2707,20 +2717,22 @@ const textSVGCache=new WeakMap();
 function renderAnnots(){
   const ov = $('pvOverlay'),nodes=[];
   const c = $('pvCanvas'), w = c.width, h = c.height;
-  const list = curAnnots();
+  const list = curAnnots(),rotation=pages.find(p=>p.uid===previewUid)?.rotation||0;
+  if(typeof lineEditGuides==='function')nodes.push(...lineEditGuides(w,h));
   list.forEach(a => {
     let el;
     if(a.shape==='text'){
-      const signature=JSON.stringify([w,h,a]),cached=textSVGCache.get(a);
+      const signature=JSON.stringify([w,h,rotation,a]),cached=textSVGCache.get(a);
       if(cached?.signature===signature)el=cached.el;
-      else{el=annoToSVG(a,w,h);textSVGCache.set(a,{signature,el});}
+      else{el=annoToSVG(a,w,h,rotation);textSVGCache.set(a,{signature,el});}
     }else el=annoToSVG(a,w,h);
-    el.style.visibility=typeof textEditing!=='undefined'&&textEditing?.a===a?'hidden':'';
+    // While a corrected line is edited, keep its cover so the original stays hidden.
+    (a.lineEdit?el.lastChild:el).style.visibility=typeof textEditing!=='undefined'&&textEditing?.a===a?'hidden':'';
     nodes.push(el);
   });
   if(selAnno&&annoStyle.tool==='none'&&!(typeof textEditing!=='undefined'&&textEditing)){
     const a = list.find(x => x.id === selAnno);
-    if(a){
+    if(a&&!(a.lineEdit&&rotation)){
       const x = a.nx*w, y = a.ny*h, bw = a.nw*w, bh = a.nh*h;
       const box = document.createElementNS(SVGNS,'rect');
       box.setAttribute('x', Math.min(x,x+bw)); box.setAttribute('y', Math.min(y,y+bh));
@@ -2762,6 +2774,7 @@ $('pvOverlay').addEventListener('pointerdown', e => {
   const pt = stagePx(e);
   const handle = e.target.dataset && e.target.dataset.h;
   const hit=e.target.closest('.anno');
+  if(annoStyle.tool==='textfix'){e.preventDefault();if(typeof pickLineEdit==='function')void pickLineEdit({x:pt.x/w,y:pt.y/h});return;}
   if(annoStyle.tool==='text'){
     if(hit&&curAnnots().some(a=>a.id===hit.dataset.uid&&a.shape==='text'))setTool('none');
     else{e.preventDefault();openTextEditor({x:pt.x/w,y:pt.y/h});return;}
@@ -2776,7 +2789,8 @@ $('pvOverlay').addEventListener('pointerdown', e => {
       selAnno = hit.dataset.uid;
       const a = curAnnots().find(x => x.id === selAnno);
       if(a.shape !== 'image'&&a.shape!=='text'){ Object.assign(annoStyle,{stroke:a.stroke==='none'?annoStyle.stroke:a.stroke,fill:a.fill,lineWidth:a.lineWidth||2,dash:a.dash,opacity:a.opacity}); }
-      drag = { mode:'move', a, ox: pt.x - a.nx*w, oy: pt.y - a.ny*h, startX:pt.x,startY:pt.y,moving:false };
+      // A corrected PDF line stays on the original line; double-click edits it.
+      drag = a.lineEdit ? null : { mode:'move', a, ox: pt.x - a.nx*w, oy: pt.y - a.ny*h, startX:pt.x,startY:pt.y,moving:false };
       renderAnnots();
     }else{ selAnno = null; renderAnnots(); }
   }else if(annoStyle.tool === 'image'){
@@ -3306,7 +3320,12 @@ async function bakeAnnots(outDoc, pg, p, imgCache, signal){
     const X = Math.min(...xs), Y = Math.min(...ys), W = Math.max(...xs)-X, H = Math.max(...ys)-Y;
     if(a.shape==='redaction')continue;
     if(W < 1 || H < 1) continue;
-    if(a.shape==='text'){await PDFMarkupText.bake(outDoc,pg,a,vp,R,imgCache);continue;}
+    if(a.shape==='text'){
+      // Corrected lines use the source orientation, so page rotation turns them with the content.
+      if(a.lineEdit){const base=pjPage.getViewport({scale:1});await PDFMarkupText.bake(outDoc,pg,a,base,base.rotation,imgCache);}
+      else await PDFMarkupText.bake(outDoc,pg,a,vp,R,imgCache);
+      continue;
+    }
     if(a.shape==='highlight'){
       bakeHighlight(pg,a,vp);continue;
     }
@@ -3361,7 +3380,7 @@ async function buildEditedDocument(list = pages, {signal,onProgress} = {}){
   const first = list.length && docs.get(list[0].docId);
   const complete = first && list.length === first.count && list.every(p=>p.docId===list[0].docId) && new Set(list.map(p=>p.srcIndex)).size===first.count;
   // Keep catalog-level forms/bookmarks when the complete source remains intact.
-  const out = complete ? await PDFDocument.load(first.libBytes) : await PDFDocument.create();
+  let out = complete ? await PDFDocument.load(first.libBytes) : await PDFDocument.create();
   if(complete&&list.some((p,i)=>p.srcIndex!==i)){const originalPages=out.getPages().slice();while(out.getPageCount())out.removePage(0);for(const p of list)out.addPage(originalPages[p.srcIndex]);}
   const imgCache = new Map(), copied = new Map();
   if(!complete){
@@ -3393,16 +3412,27 @@ async function buildEditedDocument(list = pages, {signal,onProgress} = {}){
       await idle();
     }
   }
-  const cursor = new Map();
+  const cursor = new Map(), lineEdits = typeof PDFLineEdit!=='undefined' && PDFLineEdit.hasEdits(list);
   for(let n=0;n<list.length;n++){
     signal?.throwIfAborted();
     const p=list[n], i=cursor.get(p.docId)||0;
     cursor.set(p.docId,i+1);
     const pg=complete ? out.getPage(n) : copied.get(p.docId)[i];
     if(p.rotation) pg.setRotation(degrees((pg.getRotation().angle+p.rotation)%360));
-    if(p.annots?.length) await bakeAnnots(out,pg,p,imgCache,signal);
+    if(!lineEdits && p.annots?.length) await bakeAnnots(out,pg,p,imgCache,signal);
     if(!complete) out.addPage(pg);
-    if(onProgress){onProgress(n+1,list.length);await idle();}
+    if(onProgress && !lineEdits){onProgress(n+1,list.length);await idle();}
+  }
+  if(lineEdits){
+    // Remove the original glyphs of corrected lines first (MuPDF, text only),
+    // then write the corrections and other markup so they are never erased.
+    out = await PDFLineEdit.erase(out,list,{signal});
+    const written = out.getPages();
+    for(let n=0;n<list.length;n++){
+      signal?.throwIfAborted();
+      if(list[n].annots?.length) await bakeAnnots(out,written[n],list[n],imgCache,signal);
+      if(onProgress){onProgress(n+1,list.length);await idle();}
+    }
   }
   signal?.throwIfAborted();
   return PDFPrivacy.redact(out,list,{signal,onProgress,sources:docs});
@@ -3522,7 +3552,7 @@ function syncAnnotationControls(){
   const a=curAnnots().find(x=>x.id===selAnno);
   const shape=annoStyle.tool==='none'?a?.shape:annoStyle.tool;
   const imageSelected=shape==='image';
-  $('annoProperties').hidden=!shape||imageSelected||shape==='text'||shape==='highlight';
+  $('annoProperties').hidden=!shape||imageSelected||shape==='text'||shape==='highlight'||shape==='textfix';
   $('annoStrokeGroup').hidden=shape==='highlight';
   $('annoFillGroup').hidden=shape==='arrow'||shape==='redaction';
   $('annoNoFill').hidden=shape==='highlight';
@@ -3555,6 +3585,7 @@ function setTool(t){
   document.querySelectorAll('.ab-tool').forEach(b => b.classList.toggle('active', b.dataset.tool === t));
   $('pvOverlay').classList.toggle('draw', t !== 'none');
   renderAnnots();
+  if(typeof syncLineEditMode==='function')syncLineEditMode();
 }
 document.querySelectorAll('.ab-tool').forEach(b => b.onclick = async () => {
   const t = b.dataset.tool;
@@ -4087,7 +4118,7 @@ DEALINGS IN THE FONT SOFTWARE.
 
 -->
 <!-- app-version:start -->
-<button id="appLicenseOpen" class="app-version" title="버전 및 오픈소스 라이선스" aria-label="버전 6.4.8, 라이선스 보기">v6.4.8</button>
+<button id="appLicenseOpen" class="app-version" title="버전 및 오픈소스 라이선스" aria-label="버전 6.5.0, 라이선스 보기">v6.5.0</button>
 <!-- app-version:end -->
 <!-- stamp-dialog:start -->
 <dialog id="stampEditor" class="stamp-editor" aria-labelledby="stampEditorTitle">
@@ -4533,6 +4564,7 @@ Sources: https://github.com/naptha/tesseract.js and https://github.com/tesseract
 <symbol id="i-blank-page" viewBox="0 0 24 24"><path d="M5 3h14v13l-5 5H5zM14 21v-5h5M12 7v7M8.5 10.5h7"/></symbol>
 <symbol id="i-printer" viewBox="0 0 24 24"><path d="M7 8V3h10v5M7 17H5a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M7 14h10v7H7zM17 11h1"/></symbol>
 <symbol id="i-text" viewBox="0 0 24 24"><path d="M4 6V4h16v2M12 4v16M8 20h8"/></symbol>
+<symbol id="i-text-fix" viewBox="0 0 24 24"><path d="M3 6V4h12v2M9 4v14M6 18h6M14 20l.8-3.2 5.4-5.4 2.4 2.4-5.4 5.4z"/></symbol>
 <symbol id="i-markup-arrow" viewBox="0 0 24 24"><path d="M5 19 19 5M8 5h11v11"/></symbol>
 <symbol id="i-no-fill" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="m4 20 16-16"/></symbol>
 <symbol id="i-highlight" viewBox="0 0 24 24"><path d="m14 3 6 6-8 8-6-6zM7 12l-3 5 3 3 5-3M3 22h13M12 5l6 6"/></symbol>
@@ -12222,7 +12254,7 @@ Copyright (c) Microsoft Corporation. All rights reserved.
 </script>
 <!-- ocr-table-worker-source:end -->
 <!-- privacy-assets:start -->
-<script>globalThis.PDFPrivacyAssets={"worker":{"url":"/privacy/488612bcf5de6d01e7845e3e087de2a4cdc3b410aff5372ad2d32cc6a9bccf93.zlib","sha256":"488612bcf5de6d01e7845e3e087de2a4cdc3b410aff5372ad2d32cc6a9bccf93","bytes":26829},"wasm":{"url":"/privacy/32050f81d0fe9f27482334f2bc3b7f7f7fdeb5e229a07c219fa41ca1d6f65a2e.zlib","sha256":"32050f81d0fe9f27482334f2bc3b7f7f7fdeb5e229a07c219fa41ca1d6f65a2e","bytes":4750395}}</script>
+<script>globalThis.PDFPrivacyAssets={"worker":{"url":"/privacy/162d2a9ef623b6416528d2d908f0258e80cfd1170f186970ba3bd60d09f76cb1.zlib","sha256":"162d2a9ef623b6416528d2d908f0258e80cfd1170f186970ba3bd60d09f76cb1","bytes":27362},"wasm":{"url":"/privacy/32050f81d0fe9f27482334f2bc3b7f7f7fdeb5e229a07c219fa41ca1d6f65a2e.zlib","sha256":"32050f81d0fe9f27482334f2bc3b7f7f7fdeb5e229a07c219fa41ca1d6f65a2e","bytes":4750395}}</script>
 
 <!-- privacy-assets:end -->
 <!-- app-license:start -->
@@ -13064,7 +13096,7 @@ function observeThumbnail(p){
     pending={id:null,resolve:value=>finish(resolve,value),reject:error=>finish(reject,error)};
     const fail=error=>{dispose(error);finish(reject,error);};
     abort=()=>fail(signal?.reason||new DOMException('취소했습니다.','AbortError'));signal?.addEventListener('abort',abort,{once:true});
-    const arm=()=>{clearTimeout(timer);timer=setTimeout(()=>fail(Error(operation==='placements'?'이미지 배치 분석 응답이 멈췄습니다.':'개인정보 삭제 처리 응답이 멈췄습니다. 문서는 저장하지 않았습니다.')),operation==='placements'?30000:120000);};
+    const arm=()=>{clearTimeout(timer);timer=setTimeout(()=>fail(Error(operation==='placements'?'이미지 배치 분석 응답이 멈췄습니다.':operation==='erase-text'?'글자 고치기 처리 응답이 멈췄습니다. 문서는 저장하지 않았습니다.':'개인정보 삭제 처리 응답이 멈췄습니다. 문서는 저장하지 않았습니다.')),operation==='placements'?30000:120000);};
     // Large documents may take several minutes. Bound a stalled page or engine
     // startup, rather than killing a healthy job at a fixed document deadline.
     arm();
@@ -13080,7 +13112,7 @@ function observeThumbnail(p){
   };
   const result=queue.catch(()=>{}).then(job);queue=result.catch(()=>{});return result;
  }
- root.PDFPrivacyNative={run,dispose,placements:(bytes,options)=>run(bytes,null,{...options,operation:'placements'})};addEventListener('pagehide',()=>dispose());
+ root.PDFPrivacyNative={run,dispose,placements:(bytes,options)=>run(bytes,null,{...options,operation:'placements'}),eraseText:(bytes,rects,options)=>run(bytes,rects,{...options,operation:'erase-text'})};addEventListener('pagehide',()=>dispose());
 })(globalThis);
 </script>
 <script id="privacy-export">
@@ -17436,16 +17468,19 @@ function syncTextControls(){
 }
 async function relayoutText(a){
   const {font}=await PDFMarkupText.load(a.font);
+  // A corrected PDF line stays one line: breaks become spaces (same length).
+  if(a.lineEdit)a.text=String(a.text).replace(/[\r\n]/g,' ');
   PDFMarkupText.cleanBold(a);a.text=PDFMarkupText.clean(a.text);
-  const layout=PDFMarkupText.layout(font,a.text,a.fontSize,a.lineGap,a.maxWidth||a.pageWidth-16);
+  const layout=PDFMarkupText.layout(font,a.text,a.fontSize,a.lineGap,a.lineEdit?Infinity:a.maxWidth||a.pageWidth-16);
   if(layout.height>a.pageHeight-16)throw Error('텍스트가 페이지보다 깁니다. 글씨 크기를 줄이거나 텍스트 상자를 나누어 주세요.');
   a.textLayout=layout;a.nw=layout.width/a.pageWidth;a.nh=layout.height/a.pageHeight;
   a.nx=clamp(a.nx,0,Math.max(0,1-a.nw));a.ny=clamp(a.ny,0,Math.max(0,1-a.nh));
+  if(a.lineEdit)PDFLineEdit.fit(a,layout);
 }
 function positionTextEditor(){
   if(typeof positionTextEditorPanel==='function')return positionTextEditorPanel();
 }
-async function openTextEditor(point,existing){
+async function openTextEditor(point,existing,draft=null){
   if(textOpening||document.body.classList.contains('is-busy'))return;
   if(textEditPending){await textUpdate;if(textOpening||document.body.classList.contains('is-busy'))return;}
   if(!finishTextEdit(true))return;
@@ -17461,7 +17496,7 @@ async function openTextEditor(point,existing){
     if(!current())return;
     if(typeof prepareInlineTextView==='function')await prepareInlineTextView(page,existing?.fontSize||textStyle.fontSize,vp.width*unit);
     if(!current())return;
-    const a=existing||{id:'a'+(++annoUidSeq),shape:'text',...textStyle,text:'',boldRanges:[],nx:point.x,ny:point.y,pageWidth:vp.width*unit,pageHeight:vp.height*unit,maxWidth:Math.max(textStyle.fontSize*2,Math.min(vp.width*unit*.72,vp.width*unit*(1-point.x)-12))};
+    const a=existing||draft||{id:'a'+(++annoUidSeq),shape:'text',...textStyle,text:'',boldRanges:[],nx:point.x,ny:point.y,pageWidth:vp.width*unit,pageHeight:vp.height*unit,maxWidth:Math.max(textStyle.fontSize*2,Math.min(vp.width*unit*.72,vp.width*unit*(1-point.x)-12))};
     if(!existing&&isMobile())a.maxWidth=Math.min(a.maxWidth,Math.max(textStyle.fontSize*2,($('pvBody').clientWidth-40)*a.pageWidth/$('pvCanvas').clientWidth));
     const snapshot=existing?{bold:false,boldRanges:[],italic:false,strike:false,...structuredClone(a)}:null;
     if(typeof flushTextHistory==='function')flushTextHistory();
@@ -17484,13 +17519,16 @@ function finishTextEdit(apply){
   if(apply&&textEditPending)return false;
   if(apply&&$('textError').textContent){$('textInput').focus();return false;}
   if(apply&&typeof textComposing!=='undefined'&&textComposing)return false;
-  if(snapshot&&(!apply||!a.text.trim()))Object.assign(a,snapshot);
-  else if(!apply||!a.text.trim()){const i=page.annots.indexOf(a);if(i>=0)page.annots.splice(i,1);if(selAnno===a.id)selAnno=null;}
+  // A corrected line restored to its original text and style is no edit at all.
+  const unchanged=apply&&!!a.lineEdit&&typeof PDFLineEdit!=='undefined'&&PDFLineEdit.unchanged(a);
+  if(snapshot&&!unchanged&&(!apply||!a.text.trim()))Object.assign(a,snapshot);
+  else if(unchanged||!apply||!a.text.trim()){const i=page.annots.indexOf(a);if(i>=0)page.annots.splice(i,1);if(selAnno===a.id)selAnno=null;}
   textChangeRevision++;textEditPending=false;pendingTextChanges.delete(a);
   textEditing=null;
   if(typeof closeTextEditorUI==='function')closeTextEditorUI();
   $('textEditor').hidden=true;$('textApply').disabled=false;renderAnnots();syncCounts();
   if(typeof finishTextHistory==='function')finishTextHistory(session,apply);
+  if(a.lineEdit&&typeof resumeLineEditMode==='function')resumeLineEditMode();
   return true;
 }
 let textChangeRevision=0;
@@ -17777,8 +17815,304 @@ document.addEventListener('pointerdown',e=>{
 });
 document.addEventListener('keydown',e=>{
   if(e.isComposing||e.ctrlKey||e.metaKey||e.altKey||e.target.closest('input,textarea,select,dialog')||document.querySelector('dialog[open]')||$('modal').classList.contains('open')||document.body.classList.contains('is-busy')||!previewUid||proMode!=='basic')return;
-  const tool={v:'none',t:'text',h:'highlight'}[e.key.toLowerCase()];
+  const tool={v:'none',t:'text',h:'highlight',e:'textfix'}[e.key.toLowerCase()];
   if(tool){e.preventDefault();setTool(tool);if(tool!=='none'&&!isMobile())void setEditingFocus(true);}
+});
+</script>
+<script id="line-edit">
+/* Digital PDF line editing (stage 1): find lines, fit edits, erase originals. */
+(function(root){
+  'use strict';
+  // Erase band below the cap height and above the baseline: it intersects every
+  // glyph of the line but not glyphs of adjacent lines (MuPDF removes touched glyphs).
+  const BAND_TOP=.55,BAND_BOTTOM=.15,COVER_TOP=.9,COVER_BOTTOM=.22,MIN_SIZE=4,CONDENSE=.85;
+  const reasons={
+    scan:'이 페이지에는 고칠 수 있는 디지털 글자가 없습니다. 스캔한 이미지 글자는 아직 고칠 수 없습니다.',
+    invisible:'스캔 이미지 위에 숨어 있는 인식(OCR) 글자는 아직 고칠 수 없습니다.',
+    rotated:'기울어지거나 세로로 쓴 글자는 고칠 수 없습니다.',
+    type3:'Type3 등 특수 글꼴로 그린 글자는 고칠 수 없습니다.',
+    unmapped:'글자 정보를 읽을 수 없는 글꼴이라 고칠 수 없습니다.',
+    layers:'레이어(숨김 내용)가 있는 문서는 글자를 고칠 수 없습니다.',
+    rotatedPage:'회전한 페이지는 원래 방향으로 돌린 뒤 글자를 고칠 수 있습니다.',
+    none:'고칠 줄을 누르세요. 회색 점선 줄은 고칠 수 없습니다.'
+  };
+  const styleKeys=['font','fontSize','color','bold','italic','strike'];
+  function rotateRect(rect,rotation){
+    const [x,y,w,h]=rect;
+    switch((((rotation||0)%360)+360)%360){
+      case 90:return [1-y-h,x,h,w];
+      case 180:return [1-x-w,1-y-h,w,h];
+      case 270:return [y,1-x-w,h,w];
+      default:return [x,y,w,h];
+    }
+  }
+  // Maps base-space pixels (unrotated width W, height H) into the rotated display.
+  function displayMatrix(rotation,W,H){
+    switch((((rotation||0)%360)+360)%360){
+      case 90:return [0,1,-1,0,H,0];
+      case 180:return [-1,0,0,-1,W,H];
+      case 270:return [0,-1,1,0,0,W];
+      default:return [1,0,0,1,0,0];
+    }
+  }
+  // Fonts whose glyphs are only ever drawn invisibly (Tr 3/7): OCR layers over scans.
+  function invisibleFonts(ops,OPS){
+    const visible=new Set(),hidden=new Set(),stack=[];let font=null,mode=0;
+    const shows=new Set([OPS.showText,OPS.showSpacedText,OPS.nextLineShowText,OPS.nextLineSetSpacingShowText]);
+    const fn=ops?.fnArray||[],args=ops?.argsArray||[];
+    for(let i=0;i<fn.length;i++){
+      const op=fn[i];
+      if(op===OPS.save)stack.push([font,mode]);
+      else if(op===OPS.restore){const s=stack.pop();if(s)[font,mode]=s;}
+      else if(op===OPS.setFont)font=args[i]?.[0]??null;
+      else if(op===OPS.setTextRenderingMode)mode=Number(args[i]?.[0])||0;
+      else if(shows.has(op)&&font)((mode&3)===3?hidden:visible).add(font);
+    }
+    for(const f of visible)hidden.delete(f);
+    return hidden;
+  }
+  // Per text item: drawn invisibly? Aligns the glyphs of each show operator with
+  // the text content items in drawing order. Returns null when they disagree
+  // (ligature normalisation etc.), so callers fall back to invisibleFonts().
+  function hiddenItems(content,ops,OPS){
+    const flags=[],stack=[];let mode=0;
+    const shows=new Set([OPS.showText,OPS.showSpacedText,OPS.nextLineShowText,OPS.nextLineSetSpacingShowText]);
+    const fn=ops?.fnArray||[],args=ops?.argsArray||[];
+    for(let i=0;i<fn.length;i++){
+      const op=fn[i];
+      if(op===OPS.save)stack.push(mode);
+      else if(op===OPS.restore){if(stack.length)mode=stack.pop();}
+      else if(op===OPS.setTextRenderingMode)mode=Number(args[i]?.[0])||0;
+      else if(shows.has(op))for(const glyph of args[i]?.[0]||[])if(glyph&&typeof glyph==='object')for(const ch of String(glyph.unicode||'').replace(/\s/g,''))flags.push((mode&3)===3);
+    }
+    const items=content?.items||[],counts=items.map(item=>[...String(item.str||'').replace(/\s/g,'')].length);
+    if(counts.reduce((a,b)=>a+b,0)!==flags.length)return null;
+    const hidden=new Set();let k=0;
+    items.forEach((item,i)=>{let n=0;for(let j=0;j<counts[i];j++)if(flags[k++])n++;if(counts[i]&&n*2>counts[i])hidden.add(i);});
+    return hidden;
+  }
+  function matchFont(info){
+    const raw=String(info?.name||'').replace(/^[A-Z]{6}\+/,''),name=raw.toLowerCase();
+    const bold=!!(info?.bold||info?.black)||/bold|black|heavy|extrabold|semibold|demi|[-_](?:eb|b)$/.test(name);
+    const italic=!!info?.italic||/italic|oblique/.test(name);
+    if(/hana/.test(name))return {font:bold?'hana-bold':'hana-regular',bold:false,italic,name:raw};
+    const serif=/myeong|myung|batang|serif|times|mincho|song|garamond|georgia|minion|명조|바탕/.test(name)&&!/sans/.test(name)||info?.fallbackName==='serif'&&!/gothic|dotum|gulim|sans|arial|helvetica|malgun|돋움|굴림|고딕/.test(name);
+    return {font:serif?'myeongjo':'gothic',bold,italic,name:raw};
+  }
+  const badText=/[\uFFFD\u0000-\u0008\u000B-\u001F\uE000-\uF8FF]/;
+  // content: pdf.js getTextContent(); viewport: scale 1 with the source rotation.
+  function analyze(content,viewport,{fonts=new Map(),invisible=new Set(),hidden=null,group}={}){
+    const v=viewport.transform,W=viewport.width,H=viewport.height,words=[],items=[],blocked=[];
+    for(const [index,item] of (content?.items||[]).entries()){
+      const m=item.transform;
+      if(!item.str?.trim()||!Array.isArray(m)||m.length!==6||!m.every(Number.isFinite)||!(item.width>0))continue;
+      const length=Math.hypot(m[0],m[1]);if(!length)continue;
+      const x=v[0]*m[4]+v[2]*m[5]+v[4],y=v[1]*m[4]+v[3]*m[5]+v[5];
+      const dx=(v[0]*m[0]+v[2]*m[1])*item.width/length,dy=(v[1]*m[0]+v[3]*m[1])*item.width/length;
+      const ux=v[0]*m[2]+v[2]*m[3],uy=v[1]*m[2]+v[3]*m[3],size=Math.hypot(ux,uy);
+      if(!(size>0))continue;
+      const font=fonts.get(item.fontName)||null,style=content.styles?.[item.fontName]||{};
+      const horizontal=dx>0&&Math.abs(dy)<=dx*.02&&uy<0&&Math.abs(ux)<=-uy*.35;
+      let reason=null;
+      if(!horizontal||style.vertical||font?.vertical)reason='rotated';
+      else if(hidden?hidden.has(index):invisible.has(item.fontName))reason='invisible';
+      else if(font?.isType3Font)reason='type3';
+      else if(badText.test(item.str))reason='unmapped';
+      const entry={str:item.str,x0:x,x1:x+dx,y,size,font,fontName:item.fontName,reason};
+      if(!horizontal){
+        const xs=[x,x+dx,x+ux,x+dx+ux],ys=[y,y+dy,y+uy,y+dy+uy];
+        blocked.push({text:item.str.trim(),editable:false,reason,box:[Math.min(...xs)/W,Math.min(...ys)/H,Math.max(...xs)/W,Math.max(...ys)/H]});
+        continue;
+      }
+      items.push(entry);
+      words.push({text:item.str,separator:'',box:[Math.max(0,x/W),Math.max(0,(y-size*.85)/H),Math.min(1,(x+dx)/W),Math.min(1,(y+size*.15)/H)]});
+    }
+    const groups=(group||root.PDFOCRLines?.group)?.({words})||words.map((_,i)=>({indices:[i]}));
+    const lines=[];
+    for(const g of groups){
+      const parts=g.indices.map(i=>items[i]).filter(Boolean);if(!parts.length)continue;
+      let text='';
+      parts.forEach((p,i)=>{
+        if(i){const prev=parts[i-1],gap=p.x0-prev.x1;if(gap>Math.max(prev.size,p.size)*.2&&!/\s$/.test(text)&&!/^\s/.test(p.str))text+=' ';}
+        text+=p.str;
+      });
+      text=text.replace(/\s+/g,' ').trim();if(!text)continue;
+      const size=Math.max(...parts.map(p=>p.size)),main=parts.reduce((a,b)=>b.str.length>a.str.length?b:a);
+      const x0=Math.min(...parts.map(p=>p.x0)),x1=Math.max(...parts.map(p=>p.x1));
+      const baseline=parts.reduce((n,p)=>n+p.y*p.str.length,0)/parts.reduce((n,p)=>n+p.str.length,0);
+      const top=Math.min(...parts.map(p=>p.y-p.size*COVER_TOP)),bottom=Math.max(...parts.map(p=>p.y+p.size*COVER_BOTTOM));
+      const bandTop=Math.min(...parts.map(p=>p.y-p.size*BAND_TOP)),bandBottom=Math.max(...parts.map(p=>p.y-p.size*BAND_BOTTOM));
+      const reason=parts.find(p=>p.reason)?.reason||null;
+      const inset=Math.min(size*.05,(x1-x0)*.1);
+      lines.push({text,size,x0,x1,baseline,top,bottom,editable:!reason,reason,font:{...matchFont(main.font),sourceName:main.font?.name||main.fontName||''},
+        box:[x0/W,top/H,x1/W,bottom/H],
+        erase:[(x0+inset)/W,bandTop/H,(x1-x0-inset*2)/W,(bandBottom-bandTop)/H],
+        cover:[(x0-size*.06)/W,top/H,(x1-x0+size*.12)/W,(bottom-top)/H]});
+    }
+    return {width:W,height:H,lines:[...lines,...blocked],reason:lines.length||blocked.length?null:'scan'};
+  }
+  function find(analysis,point){
+    const hits=(analysis?.lines||[]).filter(l=>{const [x0,y0,x1,y1]=l.box,px=(y1-y0)*.25;return point.x>=x0-px&&point.x<=x1+px&&point.y>=y0&&point.y<=y1;});
+    return hits.sort((a,b)=>Math.abs((a.box[1]+a.box[3])/2-point.y)-Math.abs((b.box[1]+b.box[3])/2-point.y))[0]||null;
+  }
+  function styleSignature(a){return JSON.stringify(styleKeys.map(k=>k==='color'?String(a[k]).toLowerCase():a[k]??false));}
+  // line: analyze() result; page: {width,height} of the base viewport; unit: PDF UserUnit.
+  function draft(line,{id,width,height,unit=1,color='#222222',background='#ffffff'}){
+    const fontSize=Math.round(line.size*unit*10)/10,a={id,shape:'text',font:line.font.font,fontSize,lineGap:1.3,color,bold:line.font.bold,italic:line.font.italic,strike:false,
+      text:line.text,boldRanges:[],nx:line.x0/width,ny:line.top/height,nw:0,nh:0,pageWidth:width*unit,pageHeight:height*unit,maxWidth:(line.x1-line.x0)*unit,
+      lineEdit:{v:1,left:line.x0/width,baseline:line.baseline/height,width:(line.x1-line.x0)/width,erase:line.erase,cover:line.cover,background,original:line.text,sourceFont:line.font.sourceName,sourceSize:fontSize}};
+    a.lineEdit.initial=styleSignature(a);return a;
+  }
+  function unchanged(a){return !!a?.lineEdit&&String(a.text).trim()===String(a.lineEdit.original).trim()&&styleSignature(a)===a.lineEdit.initial;}
+  // Fit rule: keep the original left edge and baseline. Condense up to 85%, then
+  // reduce the drawn size so the new text never exceeds the original line width.
+  function fit(a,layout){
+    const e=a.lineEdit,box=e.width*a.pageWidth,natural=layout.width;let scaleX=1,scale=1;
+    if(natural>box*1.02){if(natural*CONDENSE<=box)scaleX=box/natural;else{scaleX=CONDENSE;scale=box/(natural*CONDENSE);}}
+    if(a.fontSize*scale<MIN_SIZE)throw Error('원래 줄 폭에 맞추려면 글자가 너무 작아집니다. 내용을 줄이거나 글자 크기를 낮춰 주세요.');
+    a.nw=natural*scaleX*scale/a.pageWidth;a.nh=layout.height*scale/a.pageHeight;
+    a.nx=e.left;a.ny=e.baseline-layout.ascent*scale/a.pageHeight;
+    e.fit={scaleX:Math.round(scaleX*1000)/1000,scale:Math.round(scale*1000)/1000};
+    return e.fit;
+  }
+  const edits=p=>(p.annots||[]).filter(a=>a.shape==='text'&&a.lineEdit);
+  const hasEdits=list=>list.some(p=>edits(p).length);
+  function erasures(list){return list.map(p=>edits(p).map(a=>rotateRect(a.lineEdit.erase,p.rotation||0)));}
+  async function erase(doc,list,{signal,onProgress}={}){
+    const rects=erasures(list);if(!rects.some(r=>r.length))return doc;
+    signal?.throwIfAborted();
+    const bytes=await doc.save({useObjectStreams:true,updateFieldAppearances:false});signal?.throwIfAborted();
+    const result=await root.PDFPrivacyNative.eraseText(bytes,rects,{signal,onProgress});signal?.throwIfAborted();
+    return root.PDFLib.PDFDocument.load(result.bytes);
+  }
+  function svg(a,w,h,rotation=0){
+    const NS='http://www.w3.org/2000/svg',turned=(((rotation||0)%360)+360)%180!==0,W=turned?h:w,H=turned?w:h;
+    const g=document.createElementNS(NS,'g');g.setAttribute('class','line-edit');g.dataset.uid=a.id;
+    const [cx,cy,cw,ch]=a.lineEdit.cover,cover=document.createElementNS(NS,'rect');
+    for(const [k,v] of Object.entries({x:cx*W,y:cy*H,width:cw*W,height:ch*H,fill:a.lineEdit.background||'#ffffff'}))cover.setAttribute(k,v);
+    cover.setAttribute('class','line-edit-cover');g.appendChild(cover);
+    g.appendChild(PDFMarkupText.svg(a,W,H));
+    if(rotation){g.setAttribute('transform','matrix('+displayMatrix(rotation,W,H).join(' ')+')');g.style.pointerEvents='none';}
+    return g;
+  }
+  const api={reasons,rotateRect,displayMatrix,invisibleFonts,hiddenItems,matchFont,analyze,find,draft,unchanged,fit,hasEdits,erasures,erase,svg,BAND_TOP,BAND_BOTTOM};
+  root.PDFLineEdit=api;
+  if(typeof module!=='undefined')module.exports=api;
+})(globalThis);
+</script>
+<script id="line-edit-ui">
+/* Basic '글자 고치기' mode: line guides, picking and the shared inline text editor. */
+let lineEditState=null,lineEditToken=0,lineEditResume=false,lineEditPicking=false;
+const lineEditCache=new WeakMap();
+const lineEditPage=()=>pages.find(p=>p.uid===previewUid);
+function lineEditAnalysis(p){
+  const source=docs.get(p.docId);if(!source)return Promise.reject(Error('원본 문서를 찾지 못했습니다.'));
+  let map=lineEditCache.get(source);if(!map)lineEditCache.set(source,map=new Map());
+  if(!map.has(p.srcIndex)){
+    const task=(async()=>{
+      try{await PDFPrivacy.assertSupportedSource(source);}
+      catch(e){if(e.code==='PRIVACY_OPTIONAL_CONTENT')return {lines:[],reason:'layers'};throw e;}
+      const page=await source.pdfjsDoc.getPage(p.srcIndex+1),viewport=page.getViewport({scale:1,rotation:page.rotate});
+      // The operator list resolves the page fonts in commonObjs and exposes Tr 3/7.
+      const [content,ops]=await Promise.all([page.getTextContent(),page.getOperatorList()]);
+      const fonts=new Map();
+      for(const item of content.items)if(item.fontName&&!fonts.has(item.fontName)){let font=null;try{font=page.commonObjs.get(item.fontName);}catch(_){}fonts.set(item.fontName,font);}
+      const hidden=PDFLineEdit.hiddenItems(content,ops,pdfjsLib.OPS),invisible=PDFLineEdit.invisibleFonts(ops,pdfjsLib.OPS);
+      return {...PDFLineEdit.analyze(content,viewport,{fonts,hidden,invisible}),unit:page.userUnit||1,page};
+    })();
+    map.set(p.srcIndex,task);task.catch(()=>map.delete(p.srcIndex));
+  }
+  return map.get(p.srcIndex);
+}
+function syncLineEditMode(){
+  const active=annoStyle.tool==='textfix',p=lineEditPage(),hint=$('lineEditHint');
+  $('pvOverlay').classList.toggle('line-edit-mode',active);
+  hint.hidden=!active||!p;if(hint.hidden)return;
+  const reasons=PDFLineEdit.reasons;
+  if(p.rotation){hint.textContent=reasons.rotatedPage;return;}
+  if(lineEditState?.uid===p.uid&&lineEditState.docId===p.docId&&lineEditState.srcIndex===p.srcIndex){
+    const editable=lineEditState.lines.filter(l=>l.editable).length;
+    hint.textContent=lineEditState.reason?reasons[lineEditState.reason]:editable?'초록 테두리 줄을 누르면 고칠 수 있습니다 · '+editable+'줄':reasons[lineEditState.lines[0]?.reason]||reasons.scan;
+    return;
+  }
+  hint.textContent='고칠 수 있는 줄을 찾는 중…';
+  const token=++lineEditToken;
+  lineEditAnalysis(p).then(result=>{
+    if(token!==lineEditToken||lineEditPage()!==p)return;
+    lineEditState={...result,uid:p.uid,docId:p.docId,srcIndex:p.srcIndex};
+    syncLineEditMode();renderAnnots();
+  },e=>{if(token===lineEditToken)hint.textContent='글자 정보를 읽지 못했습니다. '+(e.message||'');});
+}
+function lineEditGuides(w,h){
+  const p=lineEditPage();
+  if(annoStyle.tool!=='textfix'||!p||p.rotation||lineEditState?.uid!==p.uid)return [];
+  return lineEditState.lines.map(line=>{
+    const [x0,y0,x1,y1]=line.box,r=document.createElementNS(SVGNS,'rect');
+    for(const [k,v] of Object.entries({x:x0*w,y:y0*h,width:(x1-x0)*w,height:(y1-y0)*h,rx:2}))r.setAttribute(k,v);
+    r.setAttribute('class','line-edit-guide'+(line.editable?'':' blocked'));
+    const title=document.createElementNS(SVGNS,'title');title.textContent=line.editable?'고치기: '+line.text:PDFLineEdit.reasons[line.reason];r.appendChild(title);
+    return r;
+  });
+}
+function lineEditColors(data,width,height){
+  const at=(x,y)=>(y*width+x)*4,bins=new Map();
+  const border=[];for(let x=0;x<width;x++)border.push(at(x,0),at(x,height-1));for(let y=0;y<height;y++)border.push(at(0,y),at(width-1,y));
+  for(const i of border){const k=(data[i]>>4)<<8|(data[i+1]>>4)<<4|data[i+2]>>4,b=bins.get(k)||{n:0,r:0,g:0,b:0};b.n++;b.r+=data[i];b.g+=data[i+1];b.b+=data[i+2];bins.set(k,b);}
+  const bg=[...bins.values()].sort((a,b)=>b.n-a.n)[0]||{n:1,r:255,g:255,b:255},back=[bg.r/bg.n,bg.g/bg.n,bg.b/bg.n];
+  const hex=c=>'#'+c.map(v=>Math.round(Math.max(0,Math.min(255,v))).toString(16).padStart(2,'0')).join('');
+  let max=0;const dist=new Float32Array(width*height);
+  for(let i=0,j=0;i<data.length;i+=4,j++){dist[j]=Math.hypot(data[i]-back[0],data[i+1]-back[1],data[i+2]-back[2]);if(dist[j]>max)max=dist[j];}
+  if(max<40)return {background:hex(back)};
+  const sum=[0,0,0];let n=0;
+  for(let j=0;j<dist.length;j++)if(dist[j]>=max*.75){sum[0]+=data[j*4];sum[1]+=data[j*4+1];sum[2]+=data[j*4+2];n++;}
+  return {background:hex(back),color:hex(sum.map(v=>v/n))};
+}
+async function sampleLineColors(page,line){
+  const pad=line.size*.12,x=line.x0-pad,y=line.top,w=line.x1-line.x0+pad*2,h=line.bottom-line.top;
+  const scale=Math.max(1,Math.min(8,48/line.size,2400/w));
+  const canvas=document.createElement('canvas');canvas.width=Math.max(2,Math.ceil(w*scale));canvas.height=Math.max(2,Math.ceil(h*scale));
+  const ctx=canvas.getContext('2d',{willReadFrequently:true});
+  try{
+    await page.render({canvasContext:ctx,viewport:page.getViewport({scale,rotation:page.rotate,offsetX:-x*scale,offsetY:-y*scale})}).promise;
+    return lineEditColors(ctx.getImageData(0,0,canvas.width,canvas.height).data,canvas.width,canvas.height);
+  }finally{canvas.width=canvas.height=0;}
+}
+const lineEditInside=([x,y,w,h],pt)=>pt.x>=x&&pt.x<=x+w&&pt.y>=y&&pt.y<=y+h;
+async function pickLineEdit(point){
+  if(lineEditPicking||textOpening||document.body.classList.contains('is-busy'))return;
+  const p=lineEditPage();if(!p)return;
+  const reasons=PDFLineEdit.reasons;
+  if(p.rotation){toast(reasons.rotatedPage,true);return;}
+  const existing=(p.annots||[]).find(a=>a.lineEdit&&lineEditInside(a.lineEdit.cover,point));
+  if(existing){lineEditResume=true;await openTextEditor(null,existing);return;}
+  lineEditPicking=true;
+  try{
+    const state=await lineEditAnalysis(p);
+    if(lineEditPage()!==p||annoStyle.tool!=='textfix')return;
+    if(state.reason){toast(reasons[state.reason],true);return;}
+    const line=PDFLineEdit.find(state,point);
+    if(!line){toast(reasons.none);return;}
+    if(!line.editable){toast(reasons[line.reason],true);return;}
+    const colors=await sampleLineColors(state.page,line).catch(()=>({}));
+    if(lineEditPage()!==p||annoStyle.tool!=='textfix')return;
+    const draft=PDFLineEdit.draft(line,{id:'a'+(++annoUidSeq),width:state.width,height:state.height,unit:state.unit,...colors});
+    lineEditResume=true;
+    await openTextEditor(null,null,draft);
+    if(!textEditing||textEditing.a!==draft)lineEditResume=false;
+  }catch(e){lineEditResume=false;toast(e.message||'글자를 고칠 준비를 하지 못했습니다.',true);}
+  finally{lineEditPicking=false;}
+}
+// Return to the mode after applying or cancelling, unless another tool was chosen.
+function resumeLineEditMode(){
+  if(!lineEditResume)return;lineEditResume=false;
+  queueMicrotask(()=>{if(annoStyle.tool==='none'&&!textEditing&&previewUid&&(typeof proMode==='undefined'||proMode==='basic'))setTool('textfix');});
+}
+$('textInput').addEventListener('beforeinput',e=>{
+  if(textEditing?.a.lineEdit&&(e.inputType==='insertLineBreak'||e.inputType==='insertParagraph'))e.preventDefault();
+});
+$('textInput').addEventListener('keydown',e=>{
+  if(!textEditing?.a.lineEdit||e.isComposing||e.key!=='Enter'||e.ctrlKey||e.metaKey)return;
+  e.preventDefault();void applyTextEditor();
 });
 </script>
 <script id="markup-highlight">

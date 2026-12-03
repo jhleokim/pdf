@@ -345,7 +345,7 @@ function syncPageThumbnail(p){
   const annotations=p.annots||[],signature=JSON.stringify(annotations);
   if(thumbnailSignatures.get(overlay)===signature)return;
   const c=p.el.querySelector('.page-thumbnail canvas');
-  overlay.replaceChildren(...annotations.map(a=>annoToSVG(a,c.width,c.height)));
+  overlay.replaceChildren(...annotations.map(a=>annoToSVG(a,c.width,c.height,p.rotation)));
   thumbnailSignatures.set(overlay,signature);
 }
 
@@ -434,6 +434,7 @@ async function showPreview(p){
   pvPointWidth=probe.width*(page.userUnit||1);
   layoutOverlay(c.width, c.height);
   renderAnnots();
+  if(typeof syncLineEditMode==='function')syncLineEditMode();
   if(typeof renderHighlightLayer==='function')await renderHighlightLayer(page,page.getViewport({scale:c.clientWidth/probe.width,rotation:rot}),my);
 }
 function setZoom(z){
@@ -507,10 +508,11 @@ function fixAspect(a, w, h){
   a.nh = (px / st.ratio) / h;
 }
 
-function annoToSVG(a, w, h){
+function annoToSVG(a, w, h, rotation=0){
   if(a.shape==='arrow')return PDFArrow.svg(a,w,h);
   if(a.shape==='highlight'&&a.quads)return highlightToSVG(a,w,h);
-  if(a.shape==='text')return PDFMarkupText.svg(a,w,h);
+  // Corrected PDF lines are stored in the source orientation and follow rotation.
+  if(a.shape==='text')return a.lineEdit?PDFLineEdit.svg(a,w,h,rotation):PDFMarkupText.svg(a,w,h);
   const x = a.nx*w, y = a.ny*h, bw = a.nw*w, bh = a.nh*h;
   let el;
   if(a.shape === 'image'){
@@ -554,20 +556,22 @@ const textSVGCache=new WeakMap();
 function renderAnnots(){
   const ov = $('pvOverlay'),nodes=[];
   const c = $('pvCanvas'), w = c.width, h = c.height;
-  const list = curAnnots();
+  const list = curAnnots(),rotation=pages.find(p=>p.uid===previewUid)?.rotation||0;
+  if(typeof lineEditGuides==='function')nodes.push(...lineEditGuides(w,h));
   list.forEach(a => {
     let el;
     if(a.shape==='text'){
-      const signature=JSON.stringify([w,h,a]),cached=textSVGCache.get(a);
+      const signature=JSON.stringify([w,h,rotation,a]),cached=textSVGCache.get(a);
       if(cached?.signature===signature)el=cached.el;
-      else{el=annoToSVG(a,w,h);textSVGCache.set(a,{signature,el});}
+      else{el=annoToSVG(a,w,h,rotation);textSVGCache.set(a,{signature,el});}
     }else el=annoToSVG(a,w,h);
-    el.style.visibility=typeof textEditing!=='undefined'&&textEditing?.a===a?'hidden':'';
+    // While a corrected line is edited, keep its cover so the original stays hidden.
+    (a.lineEdit?el.lastChild:el).style.visibility=typeof textEditing!=='undefined'&&textEditing?.a===a?'hidden':'';
     nodes.push(el);
   });
   if(selAnno&&annoStyle.tool==='none'&&!(typeof textEditing!=='undefined'&&textEditing)){
     const a = list.find(x => x.id === selAnno);
-    if(a){
+    if(a&&!(a.lineEdit&&rotation)){
       const x = a.nx*w, y = a.ny*h, bw = a.nw*w, bh = a.nh*h;
       const box = document.createElementNS(SVGNS,'rect');
       box.setAttribute('x', Math.min(x,x+bw)); box.setAttribute('y', Math.min(y,y+bh));
@@ -609,6 +613,7 @@ $('pvOverlay').addEventListener('pointerdown', e => {
   const pt = stagePx(e);
   const handle = e.target.dataset && e.target.dataset.h;
   const hit=e.target.closest('.anno');
+  if(annoStyle.tool==='textfix'){e.preventDefault();if(typeof pickLineEdit==='function')void pickLineEdit({x:pt.x/w,y:pt.y/h});return;}
   if(annoStyle.tool==='text'){
     if(hit&&curAnnots().some(a=>a.id===hit.dataset.uid&&a.shape==='text'))setTool('none');
     else{e.preventDefault();openTextEditor({x:pt.x/w,y:pt.y/h});return;}
@@ -623,7 +628,8 @@ $('pvOverlay').addEventListener('pointerdown', e => {
       selAnno = hit.dataset.uid;
       const a = curAnnots().find(x => x.id === selAnno);
       if(a.shape !== 'image'&&a.shape!=='text'){ Object.assign(annoStyle,{stroke:a.stroke==='none'?annoStyle.stroke:a.stroke,fill:a.fill,lineWidth:a.lineWidth||2,dash:a.dash,opacity:a.opacity}); }
-      drag = { mode:'move', a, ox: pt.x - a.nx*w, oy: pt.y - a.ny*h, startX:pt.x,startY:pt.y,moving:false };
+      // A corrected PDF line stays on the original line; double-click edits it.
+      drag = a.lineEdit ? null : { mode:'move', a, ox: pt.x - a.nx*w, oy: pt.y - a.ny*h, startX:pt.x,startY:pt.y,moving:false };
       renderAnnots();
     }else{ selAnno = null; renderAnnots(); }
   }else if(annoStyle.tool === 'image'){
@@ -1153,7 +1159,12 @@ async function bakeAnnots(outDoc, pg, p, imgCache, signal){
     const X = Math.min(...xs), Y = Math.min(...ys), W = Math.max(...xs)-X, H = Math.max(...ys)-Y;
     if(a.shape==='redaction')continue;
     if(W < 1 || H < 1) continue;
-    if(a.shape==='text'){await PDFMarkupText.bake(outDoc,pg,a,vp,R,imgCache);continue;}
+    if(a.shape==='text'){
+      // Corrected lines use the source orientation, so page rotation turns them with the content.
+      if(a.lineEdit){const base=pjPage.getViewport({scale:1});await PDFMarkupText.bake(outDoc,pg,a,base,base.rotation,imgCache);}
+      else await PDFMarkupText.bake(outDoc,pg,a,vp,R,imgCache);
+      continue;
+    }
     if(a.shape==='highlight'){
       bakeHighlight(pg,a,vp);continue;
     }
@@ -1208,7 +1219,7 @@ async function buildEditedDocument(list = pages, {signal,onProgress} = {}){
   const first = list.length && docs.get(list[0].docId);
   const complete = first && list.length === first.count && list.every(p=>p.docId===list[0].docId) && new Set(list.map(p=>p.srcIndex)).size===first.count;
   // Keep catalog-level forms/bookmarks when the complete source remains intact.
-  const out = complete ? await PDFDocument.load(first.libBytes) : await PDFDocument.create();
+  let out = complete ? await PDFDocument.load(first.libBytes) : await PDFDocument.create();
   if(complete&&list.some((p,i)=>p.srcIndex!==i)){const originalPages=out.getPages().slice();while(out.getPageCount())out.removePage(0);for(const p of list)out.addPage(originalPages[p.srcIndex]);}
   const imgCache = new Map(), copied = new Map();
   if(!complete){
@@ -1240,16 +1251,27 @@ async function buildEditedDocument(list = pages, {signal,onProgress} = {}){
       await idle();
     }
   }
-  const cursor = new Map();
+  const cursor = new Map(), lineEdits = typeof PDFLineEdit!=='undefined' && PDFLineEdit.hasEdits(list);
   for(let n=0;n<list.length;n++){
     signal?.throwIfAborted();
     const p=list[n], i=cursor.get(p.docId)||0;
     cursor.set(p.docId,i+1);
     const pg=complete ? out.getPage(n) : copied.get(p.docId)[i];
     if(p.rotation) pg.setRotation(degrees((pg.getRotation().angle+p.rotation)%360));
-    if(p.annots?.length) await bakeAnnots(out,pg,p,imgCache,signal);
+    if(!lineEdits && p.annots?.length) await bakeAnnots(out,pg,p,imgCache,signal);
     if(!complete) out.addPage(pg);
-    if(onProgress){onProgress(n+1,list.length);await idle();}
+    if(onProgress && !lineEdits){onProgress(n+1,list.length);await idle();}
+  }
+  if(lineEdits){
+    // Remove the original glyphs of corrected lines first (MuPDF, text only),
+    // then write the corrections and other markup so they are never erased.
+    out = await PDFLineEdit.erase(out,list,{signal});
+    const written = out.getPages();
+    for(let n=0;n<list.length;n++){
+      signal?.throwIfAborted();
+      if(list[n].annots?.length) await bakeAnnots(out,written[n],list[n],imgCache,signal);
+      if(onProgress){onProgress(n+1,list.length);await idle();}
+    }
   }
   signal?.throwIfAborted();
   return PDFPrivacy.redact(out,list,{signal,onProgress,sources:docs});
@@ -1369,7 +1391,7 @@ function syncAnnotationControls(){
   const a=curAnnots().find(x=>x.id===selAnno);
   const shape=annoStyle.tool==='none'?a?.shape:annoStyle.tool;
   const imageSelected=shape==='image';
-  $('annoProperties').hidden=!shape||imageSelected||shape==='text'||shape==='highlight';
+  $('annoProperties').hidden=!shape||imageSelected||shape==='text'||shape==='highlight'||shape==='textfix';
   $('annoStrokeGroup').hidden=shape==='highlight';
   $('annoFillGroup').hidden=shape==='arrow'||shape==='redaction';
   $('annoNoFill').hidden=shape==='highlight';
@@ -1402,6 +1424,7 @@ function setTool(t){
   document.querySelectorAll('.ab-tool').forEach(b => b.classList.toggle('active', b.dataset.tool === t));
   $('pvOverlay').classList.toggle('draw', t !== 'none');
   renderAnnots();
+  if(typeof syncLineEditMode==='function')syncLineEditMode();
 }
 document.querySelectorAll('.ab-tool').forEach(b => b.onclick = async () => {
   const t = b.dataset.tool;
