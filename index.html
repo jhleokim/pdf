@@ -12254,7 +12254,7 @@ Copyright (c) Microsoft Corporation. All rights reserved.
 </script>
 <!-- ocr-table-worker-source:end -->
 <!-- privacy-assets:start -->
-<script>globalThis.PDFPrivacyAssets={"worker":{"url":"/privacy/162d2a9ef623b6416528d2d908f0258e80cfd1170f186970ba3bd60d09f76cb1.zlib","sha256":"162d2a9ef623b6416528d2d908f0258e80cfd1170f186970ba3bd60d09f76cb1","bytes":27362},"wasm":{"url":"/privacy/32050f81d0fe9f27482334f2bc3b7f7f7fdeb5e229a07c219fa41ca1d6f65a2e.zlib","sha256":"32050f81d0fe9f27482334f2bc3b7f7f7fdeb5e229a07c219fa41ca1d6f65a2e","bytes":4750395}}</script>
+<script>globalThis.PDFPrivacyAssets={"worker":{"url":"/privacy/8595d1ade030dc8e26e5eb2bffd2955caa079b69ec0fa799420b9e222776572c.zlib","sha256":"8595d1ade030dc8e26e5eb2bffd2955caa079b69ec0fa799420b9e222776572c","bytes":27928},"wasm":{"url":"/privacy/32050f81d0fe9f27482334f2bc3b7f7f7fdeb5e229a07c219fa41ca1d6f65a2e.zlib","sha256":"32050f81d0fe9f27482334f2bc3b7f7f7fdeb5e229a07c219fa41ca1d6f65a2e","bytes":4750395}}</script>
 
 <!-- privacy-assets:end -->
 <!-- app-license:start -->
@@ -17834,9 +17834,12 @@ document.addEventListener('keydown',e=>{
     unmapped:'글자 정보를 읽을 수 없는 글꼴이라 고칠 수 없습니다.',
     layers:'레이어(숨김 내용)가 있는 문서는 글자를 고칠 수 없습니다.',
     rotatedPage:'회전한 페이지는 원래 방향으로 돌린 뒤 글자를 고칠 수 있습니다.',
+    overlap:'이 줄은 다른 글자(워터마크·가까운 줄 등)와 겹쳐 있어, 고치면 그 글자까지 지워지므로 고칠 수 없습니다.',
+    actualtext:'대체 텍스트(ActualText)가 붙은 글자라 고쳐도 옛 문구가 검색에 남으므로 고칠 수 없습니다.',
+    redact:'이 페이지에는 아직 적용하지 않은 가리기(Redact) 주석이 있어 글자를 고칠 수 없습니다. 원본 프로그램에서 주석을 적용하거나 지운 뒤 사용해 주세요.',
     none:'고칠 줄을 누르세요. 회색 점선 줄은 고칠 수 없습니다.'
   };
-  const styleKeys=['font','fontSize','color','bold','italic','strike'];
+  const styleKeys=['font','fontSize','color','bold','boldRanges','italic','strike'];
   function rotateRect(rect,rotation){
     const [x,y,w,h]=rect;
     switch((((rotation||0)%360)+360)%360){
@@ -17871,11 +17874,12 @@ document.addEventListener('keydown',e=>{
     for(const f of visible)hidden.delete(f);
     return hidden;
   }
-  // Per text item: drawn invisibly? Aligns the glyphs of each show operator with
-  // the text content items in drawing order. Returns null when they disagree
-  // (ligature normalisation etc.), so callers fall back to invisibleFonts().
-  function hiddenItems(content,ops,OPS){
-    const flags=[],stack=[];let mode=0;
+  // Per text item: drawn invisibly, or inside an ActualText span? Aligns the glyphs
+  // of each show operator (in drawing order; `marked[k]` flags the k-th show) with
+  // the text content items. Returns null when they disagree (ligature normalisation
+  // etc.), so callers fall back to invisibleFonts() / a page-wide ActualText rule.
+  function itemFlags(content,ops,OPS,marked=[]){
+    const flags=[],stack=[];let mode=0,show=0;
     const shows=new Set([OPS.showText,OPS.showSpacedText,OPS.nextLineShowText,OPS.nextLineSetSpacingShowText]);
     const fn=ops?.fnArray||[],args=ops?.argsArray||[];
     for(let i=0;i<fn.length;i++){
@@ -17883,13 +17887,78 @@ document.addEventListener('keydown',e=>{
       if(op===OPS.save)stack.push(mode);
       else if(op===OPS.restore){if(stack.length)mode=stack.pop();}
       else if(op===OPS.setTextRenderingMode)mode=Number(args[i]?.[0])||0;
-      else if(shows.has(op))for(const glyph of args[i]?.[0]||[])if(glyph&&typeof glyph==='object')for(const ch of String(glyph.unicode||'').replace(/\s/g,''))flags.push((mode&3)===3);
+      else if(shows.has(op)){const actual=!!marked[show++];for(const glyph of args[i]?.[0]||[])if(glyph&&typeof glyph==='object')for(const ch of String(glyph.unicode||'').replace(/\s/g,''))flags.push([(mode&3)===3,actual]);}
     }
     const items=content?.items||[],counts=items.map(item=>[...String(item.str||'').replace(/\s/g,'')].length);
     if(counts.reduce((a,b)=>a+b,0)!==flags.length)return null;
-    const hidden=new Set();let k=0;
-    items.forEach((item,i)=>{let n=0;for(let j=0;j<counts[i];j++)if(flags[k++])n++;if(counts[i]&&n*2>counts[i])hidden.add(i);});
-    return hidden;
+    const hidden=new Set(),actual=new Set();let k=0;
+    items.forEach((item,i)=>{let n=0,m=0;for(let j=0;j<counts[i];j++){const [h,a]=flags[k++];if(h)n++;if(a)m++;}if(counts[i]&&n*2>counts[i])hidden.add(i);if(m)actual.add(i);});
+    return {hidden,actual};
+  }
+  const hiddenItems=(content,ops,OPS)=>itemFlags(content,ops,OPS)?.hidden??null;
+  // Content stream scan (pdf-lib objects): for every text show operator in drawing
+  // order, whether it sits inside a marked-content span carrying /ActualText. Form
+  // XObjects are followed like pdf.js does, so the order matches its operator list.
+  function actualTextShows(P,doc,node){
+    const flags=[],seen=new Set();let any=false;
+    const lookup=v=>v instanceof P.PDFRef?doc.context.lookup(v):v;
+    const dictHas=(d,key)=>{d=lookup(d);return d instanceof P.PDFDict&&d.has(P.PDFName.of(key));};
+    const bytesOf=s=>{s=lookup(s);if(s instanceof P.PDFRawStream)return P.decodePDFRawStream(s).decode();if(s?.getContents)return s.getContents();return new Uint8Array(0);};
+    const sub=(res,kind,name)=>{const d=lookup(lookup(res)?.get?.(P.PDFName.of(kind)));return d instanceof P.PDFDict?lookup(d.get(P.PDFName.of(name))):null;};
+    const WS=new Set([0,9,10,12,13,32]),DELIM=new Set([40,41,60,62,91,93,123,125,47,37]);
+    function run(bytes,res,marks,depth){
+      if(depth>12)return;let i=0;const stack=[];
+      const regular=()=>{const s=i;while(i<bytes.length&&!WS.has(bytes[i])&&!DELIM.has(bytes[i]))i++;return String.fromCharCode(...bytes.subarray(s,i));};
+      function value(){
+        while(i<bytes.length){
+          const c=bytes[i];
+          if(WS.has(c)){i++;continue;}
+          if(c===37){while(i<bytes.length&&bytes[i]!==10&&bytes[i]!==13)i++;continue;}
+          if(c===40){let d=0;for(;i<bytes.length;i++){if(bytes[i]===92){i++;continue;}if(bytes[i]===40)d++;else if(bytes[i]===41&&!--d){i++;break;}}return {t:'str'};}
+          if(c===60&&bytes[i+1]===60){i+=2;const keys=new Set();for(;;){const k=value();if(!k||k.t==='>>')break;if(k.t==='name'){keys.add(k.v);const v=value();if(!v||v.t==='>>')break;}}return {t:'dict',keys};}
+          if(c===62&&bytes[i+1]===62){i+=2;return {t:'>>'};}
+          if(c===60){while(i<bytes.length&&bytes[i]!==62)i++;i++;return {t:'str'};}
+          if(c===91){i++;for(;;){const v=value();if(!v||v.t===']')break;}return {t:'array'};}
+          if(c===93){i++;return {t:']'};}
+          if(c===47){i++;return {t:'name',v:regular()};}
+          if(DELIM.has(c)){i++;continue;}
+          const word=regular();return /^[+\-.\d]/.test(word)?{t:'num'}:{t:'op',v:word};
+        }
+        return null;
+      }
+      for(;;){
+        const v=value();if(!v)break;
+        if(v.t!=='op'){stack.push(v);continue;}
+        const op=v.v,last=stack[stack.length-1];
+        if(op==='ID'){// inline image data: skip raw bytes up to the closing "EI"
+          let e=i+1;while((e=bytes.indexOf(69,e))>=0){if(bytes[e+1]===73&&WS.has(bytes[e-1])&&(e+2>=bytes.length||WS.has(bytes[e+2])||DELIM.has(bytes[e+2])))break;e++;}
+          if(e<0)break;i=e+2;}
+        else if(op==='BDC'){const props=last?.t==='name'?sub(res,'Properties',last.v):null,actual=last?.t==='dict'?last.keys.has('ActualText'):dictHas(props,'ActualText');marks.push(actual);if(actual)any=true;}
+        else if(op==='BMC')marks.push(false);
+        else if(op==='EMC')marks.pop();
+        else if(op==='Tj'||op==='TJ'||op==="'"||op==='"')flags.push(marks.some(Boolean));
+        else if(op==='Do'&&last?.t==='name'){
+          const x=sub(res,'XObject',last.v);
+          if(x instanceof P.PDFRawStream&&String(x.dict.get(P.PDFName.of('Subtype')))==='/Form'&&!seen.has(x)){seen.add(x);try{run(bytesOf(x),x.dict.get(P.PDFName.of('Resources'))||res,marks,depth+1);}finally{seen.delete(x);}}
+        }
+        stack.length=0;
+      }
+    }
+    const contents=lookup(node.get(P.PDFName.of('Contents'))),parts=contents instanceof P.PDFArray?contents.asArray():contents?[contents]:[];
+    const chunks=parts.map(bytesOf),joined=new Uint8Array(chunks.reduce((n,c)=>n+c.length+1,0));let at=0;
+    for(const c of chunks){joined.set(c,at);at+=c.length;joined[at++]=10;}
+    run(joined,node.Resources?.()||node.get(P.PDFName.of('Resources')),[],0);
+    return {flags,any};
+  }
+  // Separating-axis test between an axis-aligned rect [x0,y0,x1,y1] and a convex quad.
+  function rectHitsQuad(r,q){
+    const axes=[[1,0],[0,1]];for(let i=0;i<4;i++){const [ax,ay]=q[i],[bx,by]=q[(i+1)%4];axes.push([ay-by,bx-ax]);}
+    const corners=[[r[0],r[1]],[r[2],r[1]],[r[2],r[3]],[r[0],r[3]]];
+    for(const [nx,ny] of axes){
+      const p=pts=>{let lo=Infinity,hi=-Infinity;for(const [x,y] of pts){const d=x*nx+y*ny;lo=Math.min(lo,d);hi=Math.max(hi,d);}return [lo,hi];};
+      const [a0,a1]=p(corners),[b0,b1]=p(q);if(a1<b0||b1<a0)return false;
+    }
+    return true;
   }
   function matchFont(info){
     const raw=String(info?.name||'').replace(/^[A-Z]{6}\+/,''),name=raw.toLowerCase();
@@ -17901,8 +17970,11 @@ document.addEventListener('keydown',e=>{
   }
   const badText=/[\uFFFD\u0000-\u0008\u000B-\u001F\uE000-\uF8FF]/;
   // content: pdf.js getTextContent(); viewport: scale 1 with the source rotation.
-  function analyze(content,viewport,{fonts=new Map(),invisible=new Set(),hidden=null,group}={}){
-    const v=viewport.transform,W=viewport.width,H=viewport.height,words=[],items=[],blocked=[];
+  // hidden/actual: item index sets from itemFlags(); actualAny: the page has an
+  // ActualText span that could not be aligned (then every line is refused);
+  // annotations: pdf.js getAnnotations() of the page.
+  function analyze(content,viewport,{fonts=new Map(),invisible=new Set(),hidden=null,actual=null,actualAny=false,annotations=[],group}={}){
+    const v=viewport.transform,W=viewport.width,H=viewport.height,words=[],items=[],blocked=[],glyphs=[];
     for(const [index,item] of (content?.items||[]).entries()){
       const m=item.transform;
       if(!item.str?.trim()||!Array.isArray(m)||m.length!==6||!m.every(Number.isFinite)||!(item.width>0))continue;
@@ -17912,13 +17984,23 @@ document.addEventListener('keydown',e=>{
       const ux=v[0]*m[2]+v[2]*m[3],uy=v[1]*m[2]+v[3]*m[3],size=Math.hypot(ux,uy);
       if(!(size>0))continue;
       const font=fonts.get(item.fontName)||null,style=content.styles?.[item.fontName]||{};
+      // Approximate glyph boxes (ascent..descent along the up vector) of every
+      // character, used to find other glyphs the erase band would touch.
+      const chars=[...item.str],asc=Math.max(Number(style.ascent)||0,.8),desc=Math.min(Number(style.descent)||0,-.22);
+      chars.forEach((ch,k)=>{
+        if(!ch.trim())return;
+        const a0=k/chars.length,a1=(k+1)/chars.length;
+        const at=(t,u)=>[x+dx*t+ux*u,y+dy*t+uy*u];
+        glyphs.push({index,quad:[at(a0,desc),at(a1,desc),at(a1,asc),at(a0,asc)]});
+      });
       const horizontal=dx>0&&Math.abs(dy)<=dx*.02&&uy<0&&Math.abs(ux)<=-uy*.35;
       let reason=null;
       if(!horizontal||style.vertical||font?.vertical)reason='rotated';
       else if(hidden?hidden.has(index):invisible.has(item.fontName))reason='invisible';
       else if(font?.isType3Font)reason='type3';
       else if(badText.test(item.str))reason='unmapped';
-      const entry={str:item.str,x0:x,x1:x+dx,y,size,font,fontName:item.fontName,reason};
+      else if(actualAny||actual?.has(index))reason='actualtext';
+      const entry={index,str:item.str,x0:x,x1:x+dx,y,size,font,fontName:item.fontName,reason};
       if(!horizontal){
         const xs=[x,x+dx,x+ux,x+dx+ux],ys=[y,y+dy,y+uy,y+dy+uy];
         blocked.push({text:item.str.trim(),editable:false,reason,box:[Math.min(...xs)/W,Math.min(...ys)/H,Math.max(...xs)/W,Math.max(...ys)/H]});
@@ -17942,14 +18024,20 @@ document.addEventListener('keydown',e=>{
       const baseline=parts.reduce((n,p)=>n+p.y*p.str.length,0)/parts.reduce((n,p)=>n+p.str.length,0);
       const top=Math.min(...parts.map(p=>p.y-p.size*COVER_TOP)),bottom=Math.max(...parts.map(p=>p.y+p.size*COVER_BOTTOM));
       const bandTop=Math.min(...parts.map(p=>p.y-p.size*BAND_TOP)),bandBottom=Math.max(...parts.map(p=>p.y-p.size*BAND_BOTTOM));
-      const reason=parts.find(p=>p.reason)?.reason||null;
-      const inset=Math.min(size*.05,(x1-x0)*.1);
+      const inset=Math.min(size*.05,(x1-x0)*.1),own=new Set(parts.map(p=>p.index));
+      // MuPDF removes every glyph the erase band touches. Refuse lines whose band
+      // would also touch a glyph of another line (watermark, tight line spacing).
+      const band=[x0+inset,bandTop,x1-inset,bandBottom];
+      const reason=parts.find(p=>p.reason)?.reason||(glyphs.some(g=>!own.has(g.index)&&rectHitsQuad(band,g.quad))?'overlap':null);
       lines.push({text,size,x0,x1,baseline,top,bottom,editable:!reason,reason,font:{...matchFont(main.font),sourceName:main.font?.name||main.fontName||''},
         box:[x0/W,top/H,x1/W,bottom/H],
         erase:[(x0+inset)/W,bandTop/H,(x1-x0-inset*2)/W,(bandBottom-bandTop)/H],
         cover:[(x0-size*.06)/W,top/H,(x1-x0+size*.12)/W,(bottom-top)/H]});
     }
-    return {width:W,height:H,lines:[...lines,...blocked],reason:lines.length||blocked.length?null:'scan'};
+    // Pending Redact annotations would be applied together with ours (MuPDF applies
+    // every Redact annotation on the page), deleting content the user never chose.
+    const redact=(annotations||[]).some(a=>a?.subtype==='Redact');
+    return {width:W,height:H,lines:[...lines,...blocked],reason:redact?'redact':lines.length||blocked.length?null:'scan'};
   }
   function find(analysis,point){
     const hits=(analysis?.lines||[]).filter(l=>{const [x0,y0,x1,y1]=l.box,px=(y1-y0)*.25;return point.x>=x0-px&&point.x<=x1+px&&point.y>=y0&&point.y<=y1;});
@@ -17977,7 +18065,10 @@ document.addEventListener('keydown',e=>{
   }
   const edits=p=>(p.annots||[]).filter(a=>a.shape==='text'&&a.lineEdit);
   const hasEdits=list=>list.some(p=>edits(p).length);
-  function erasures(list){return list.map(p=>edits(p).map(a=>rotateRect(a.lineEdit.erase,p.rotation||0)));}
+  // Per page: the erase band in the current display orientation, the original
+  // text (the worker checks it is no longer extractable) and whether the band
+  // runs vertically after a 90°/270° page rotation.
+  function erasures(list){return list.map(p=>edits(p).map(a=>({rect:rotateRect(a.lineEdit.erase,p.rotation||0),text:a.lineEdit.original,turn:(((p.rotation||0)%180)+180)%180!==0})));}
   async function erase(doc,list,{signal,onProgress}={}){
     const rects=erasures(list);if(!rects.some(r=>r.length))return doc;
     signal?.throwIfAborted();
@@ -17995,7 +18086,7 @@ document.addEventListener('keydown',e=>{
     if(rotation){g.setAttribute('transform','matrix('+displayMatrix(rotation,W,H).join(' ')+')');g.style.pointerEvents='none';}
     return g;
   }
-  const api={reasons,rotateRect,displayMatrix,invisibleFonts,hiddenItems,matchFont,analyze,find,draft,unchanged,fit,hasEdits,erasures,erase,svg,BAND_TOP,BAND_BOTTOM};
+  const api={reasons,rotateRect,displayMatrix,invisibleFonts,hiddenItems,itemFlags,actualTextShows,rectHitsQuad,matchFont,analyze,find,draft,unchanged,fit,hasEdits,erasures,erase,svg,BAND_TOP,BAND_BOTTOM};
   root.PDFLineEdit=api;
   if(typeof module!=='undefined')module.exports=api;
 })(globalThis);
@@ -18005,6 +18096,12 @@ document.addEventListener('keydown',e=>{
 let lineEditState=null,lineEditToken=0,lineEditResume=false,lineEditPicking=false;
 const lineEditCache=new WeakMap();
 const lineEditPage=()=>pages.find(p=>p.uid===previewUid);
+// One parsed copy per source, used to read marked-content properties of its pages.
+const lineEditParsed=new WeakMap();
+function lineEditSource(source){
+  if(!lineEditParsed.has(source)){const task=PDFLib.PDFDocument.load(source.libBytes,{updateMetadata:false});lineEditParsed.set(source,task);task.catch(()=>lineEditParsed.delete(source));}
+  return lineEditParsed.get(source);
+}
 function lineEditAnalysis(p){
   const source=docs.get(p.docId);if(!source)return Promise.reject(Error('원본 문서를 찾지 못했습니다.'));
   let map=lineEditCache.get(source);if(!map)lineEditCache.set(source,map=new Map());
@@ -18014,11 +18111,15 @@ function lineEditAnalysis(p){
       catch(e){if(e.code==='PRIVACY_OPTIONAL_CONTENT')return {lines:[],reason:'layers'};throw e;}
       const page=await source.pdfjsDoc.getPage(p.srcIndex+1),viewport=page.getViewport({scale:1,rotation:page.rotate});
       // The operator list resolves the page fonts in commonObjs and exposes Tr 3/7.
-      const [content,ops]=await Promise.all([page.getTextContent(),page.getOperatorList()]);
+      // Annotation appearances are left out so its glyphs align with the text content.
+      const [content,ops,annotations,parsed]=await Promise.all([page.getTextContent(),page.getOperatorList({annotationMode:pdfjsLib.AnnotationMode.DISABLE}),page.getAnnotations(),lineEditSource(source).catch(()=>null)]);
       const fonts=new Map();
       for(const item of content.items)if(item.fontName&&!fonts.has(item.fontName)){let font=null;try{font=page.commonObjs.get(item.fontName);}catch(_){}fonts.set(item.fontName,font);}
-      const hidden=PDFLineEdit.hiddenItems(content,ops,pdfjsLib.OPS),invisible=PDFLineEdit.invisibleFonts(ops,pdfjsLib.OPS);
-      return {...PDFLineEdit.analyze(content,viewport,{fonts,hidden,invisible}),unit:page.userUnit||1,page};
+      // ActualText spans keep the old wording extractable after the glyphs are erased.
+      // If the page cannot be parsed here, the save step still refuses such lines.
+      let marked={flags:[],any:false};try{if(parsed)marked=PDFLineEdit.actualTextShows(PDFLib,parsed,parsed.getPage(p.srcIndex).node);}catch(_){}
+      const flags=PDFLineEdit.itemFlags(content,ops,pdfjsLib.OPS,marked.flags),invisible=PDFLineEdit.invisibleFonts(ops,pdfjsLib.OPS);
+      return {...PDFLineEdit.analyze(content,viewport,{fonts,hidden:flags?.hidden??null,actual:flags?.actual??null,actualAny:!flags&&marked.any,invisible,annotations}),unit:page.userUnit||1,page};
     })();
     map.set(p.srcIndex,task);task.catch(()=>map.delete(p.srcIndex));
   }

@@ -21,11 +21,21 @@ const plain=v=>JSON.parse(JSON.stringify(v));
 async function analyzeFirstPage(bytes){
   const pdf=await ctx.pdfjsLib.getDocument({data:bytes.slice(),isEvalSupported:false,disableFontFace:true}).promise;
   const page=await pdf.getPage(1),viewport=page.getViewport({scale:1,rotation:page.rotate});
-  const [content,ops]=await Promise.all([page.getTextContent(),page.getOperatorList()]);
+  // Same inputs as lineEditAnalysis() in src/line-edit-ui.js.
+  const [content,ops,annotations,parsed]=await Promise.all([page.getTextContent(),page.getOperatorList({annotationMode:ctx.pdfjsLib.AnnotationMode.DISABLE}),page.getAnnotations(),P.PDFDocument.load(bytes,{updateMetadata:false})]);
   const fonts=new Map();for(const item of content.items)if(item.fontName&&!fonts.has(item.fontName)){let f=null;try{f=page.commonObjs.get(item.fontName);}catch(_){}fonts.set(item.fontName,f);}
-  const result=L.analyze(content,viewport,{fonts,hidden:L.hiddenItems(content,ops,ctx.pdfjsLib.OPS),invisible:L.invisibleFonts(ops,ctx.pdfjsLib.OPS)});
-  return {pdf,page,viewport,result};
+  const marked=L.actualTextShows(P,parsed,parsed.getPage(0).node),flags=L.itemFlags(content,ops,ctx.pdfjsLib.OPS,marked.flags);
+  const result=L.analyze(content,viewport,{fonts,hidden:flags?.hidden??null,actual:flags?.actual??null,actualAny:!flags&&marked.any,invisible:L.invisibleFonts(ops,ctx.pdfjsLib.OPS),annotations});
+  return {pdf,page,viewport,result,marked};
 }
+// Builds a fake "SAMPLE" PDF inside the PDF-lib realm: body(P,doc,page,F1name,font).
+async function makePdf(body,size=[400,400]){
+  const run=vm.runInContext(`(async(size,body)=>{const P=PDFLib,doc=await P.PDFDocument.create(),page=doc.addPage(size),font=await doc.embedFont(P.StandardFonts.Helvetica),name=page.node.newFontDictionary('F1',font.ref);
+    await body(P,doc,page,name,font);return doc.save();})`,ctx);
+  return new Uint8Array(await run(vm.runInContext(JSON.stringify(size),ctx),body));
+}
+// Raw content stream for the page (text drawn with /F1 = Helvetica).
+function setContent(P,doc,page,text){page.node.set(P.PDFName.of('Contents'),doc.context.register(doc.context.stream(text)));}
 async function pageText(bytes){
   const M=await mupdf,d=M.Document.openDocument(bytes,'application/pdf');
   try{const p=d.loadPage(0),t=p.toStructuredText(),text=t.asText();t.destroy();p.destroy();return text;}finally{d.destroy();}
@@ -48,8 +58,8 @@ async function saveWithEdit(bytes,a,rotation=0){
   await T.bake(erased,page,a,viewport,0,cache);
   return new Uint8Array(await erased.save());
 }
-async function editedLine(text,find='발행일'){
-  const {pdf,result}=await analyzeFirstPage(sample('sample-receipt.pdf'));
+async function editedLine(text,find='발행일',bytes=sample('sample-receipt.pdf')){
+  const {pdf,result}=await analyzeFirstPage(bytes);
   try{
     const line=result.lines.find(l=>l.text.startsWith(find));assert.ok(line,'line not found: '+find);
     const a=L.draft(line,{id:'a1',width:result.width,height:result.height,color:'#1a3a8c'});
@@ -152,4 +162,74 @@ test('helpers: rotation, font matching, invisible fonts and unchanged edits',()=
   assert.equal(L.hiddenItems({items:[{str:'fi'}]},{fnArray:[5],argsArray:[glyphs('ﬁ')]},OPS),null);
   const a=L.draft({text:'샘플',size:10,x0:10,x1:30,top:5,bottom:16,baseline:14,font:{font:'gothic',bold:false,italic:false,sourceName:'X'},erase:[0,0,1,1],cover:[0,0,1,1]},{id:'x',width:100,height:100});
   assert.equal(L.unchanged(a),true);a.color='#ff0000';assert.equal(L.unchanged(a),false);a.color='#222222';a.text='샘플 ';assert.equal(L.unchanged(a),true);a.text='샘풀';assert.equal(L.unchanged(a),false);
+});
+
+// Review fixes (PR #69): every case below uses an invented "SAMPLE" document.
+async function forcedEdit(bytes,find,text){
+  const {pdf,result}=await analyzeFirstPage(bytes);
+  try{
+    const line=result.lines.find(l=>l.text.startsWith(find));assert.ok(line,'line not found: '+find);
+    const a=L.draft(line,{id:'f1',width:result.width,height:result.height});
+    const {font}=await T.load(a.font);a.text=text;const layout=T.layout(font,text,a.fontSize,a.lineGap,Infinity);a.textLayout=layout;L.fit(a,layout);
+    return {a,line,result};
+  }finally{await pdf.destroy();}
+}
+test('review 1: a line whose erase band touches other glyphs is refused, and the save step never deletes them',async()=>{
+  // Sample receipt footer runs through the diagonal "샘플" watermark.
+  const receipt=sample('sample-receipt.pdf'),footer=await forcedEdit(receipt,'이 문서는','수정한 가상 안내문');
+  assert.equal(footer.line.editable,false);assert.equal(footer.line.reason,'overlap');
+  await assert.rejects(saveWithEdit(receipt,footer.a),/다른 글자/);
+  // Two 12pt lines with baselines 6pt apart.
+  const tight=await makePdf(async(P,doc,page,name)=>setContent(P,doc,page,`BT ${name} 12 Tf 40 300 Td (SAMPLE FIRST) Tj ET BT ${name} 12 Tf 40 294 Td (SAMPLE SECOND) Tj ET`));
+  const second=await forcedEdit(tight,'SAMPLE SECOND','SAMPLE NEW');
+  assert.equal(second.line.reason,'overlap');
+  await assert.rejects(saveWithEdit(tight,second.a),/다른 글자/);
+  // Lines with ordinary spacing on the same receipt stay editable.
+  const date=footer.result.lines.find(l=>l.text.startsWith('발행일'));assert.equal(date.editable,true);
+});
+test('review 2: text inside an /ActualText span is refused before editing and at save',async()=>{
+  const inline=await makePdf(async(P,doc,page,name)=>setContent(P,doc,page,`/Span <</ActualText (SAMPLE OLD SAMPLE KEEP)>> BDC BT ${name} 12 Tf 40 300 Td (SAMPLE OLD) Tj ET BT ${name} 12 Tf 40 270 Td (SAMPLE KEEP) Tj ET EMC BT ${name} 12 Tf 40 200 Td (SAMPLE FREE) Tj ET`));
+  const old=await forcedEdit(inline,'SAMPLE OLD','SAMPLE NEW');
+  assert.equal(old.line.reason,'actualtext');assert.equal(old.result.lines.find(l=>l.text==='SAMPLE KEEP').reason,'actualtext');
+  assert.equal(old.result.lines.find(l=>l.text==='SAMPLE FREE').editable,true,'text outside the span stays editable');
+  await assert.rejects(saveWithEdit(inline,old.a),/대체 텍스트/);
+  const free=await forcedEdit(inline,'SAMPLE FREE','SAMPLE DONE'),saved=await pageText(await saveWithEdit(inline,free.a));
+  assert.ok(saved.includes('SAMPLE DONE')&&!saved.includes('SAMPLE FREE')&&saved.includes('SAMPLE KEEP'),saved);
+  // A named property list (/Properties) with ActualText, inside a form XObject.
+  const named=await makePdf(async(P,doc,page,name)=>{
+    const fonts=page.node.Resources().lookup(P.PDFName.of('Font'));
+    const form=doc.context.register(doc.context.stream(`/Span /SP1 BDC BT /F1 12 Tf 40 300 Td (SAMPLE OLD) Tj ET EMC`,{Type:'XObject',Subtype:'Form',BBox:[0,0,400,400],Resources:{Font:{F1:fonts.get(name)},Properties:{SP1:{ActualText:P.PDFString.of('SAMPLE OLD')}}}}));
+    page.node.Resources().set(P.PDFName.of('XObject'),doc.context.obj({FX:form}));
+    setContent(P,doc,page,`q /FX Do Q BT ${name} 12 Tf 40 200 Td (SAMPLE FREE) Tj ET`);
+  });
+  const viaForm=await forcedEdit(named,'SAMPLE OLD','SAMPLE NEW');
+  assert.equal(viaForm.line.reason,'actualtext');assert.deepEqual(plain(viaForm.result.lines.filter(l=>l.editable).map(l=>l.text)),['SAMPLE FREE']);
+});
+test('review 3: a page with a pending Redact annotation is refused, and the save never applies it',async()=>{
+  const bytes=await makePdf(async(P,doc,page,name)=>{
+    setContent(P,doc,page,`BT ${name} 12 Tf 40 340 Td (SAMPLE EDIT) Tj ET BT ${name} 12 Tf 40 60 Td (SAMPLE KEEP) Tj ET 0 0.5 0.8 rg 200 40 60 40 re f`);
+    const redact=doc.context.register(doc.context.obj({Type:'Annot',Subtype:'Redact',Rect:[30,40,280,90]}));
+    page.node.set(P.PDFName.of('Annots'),doc.context.obj([redact]));
+  });
+  const edit=await forcedEdit(bytes,'SAMPLE EDIT','SAMPLE NEW');
+  assert.equal(edit.result.reason,'redact');
+  await assert.rejects(saveWithEdit(bytes,edit.a),/Redact/);
+});
+test('review 4: one table cell edited on a page rotated 90° saves and keeps the other cells',async()=>{
+  const bytes=await makePdf(async(P,doc,page,name)=>setContent(P,doc,page,['42','142','245'].map((x,i)=>`BT ${name} 12 Tf ${x} 300 Td (${i===1?'SAMPLE TWO':'SAMPLE ONE'}) Tj ET`).join(' ')));
+  const cell=await forcedEdit(bytes,'SAMPLE TWO','SAMPLE NEW');
+  assert.equal(cell.line.editable,true);assert.equal(cell.line.text,'SAMPLE TWO');
+  for(const rotation of [0,90,180,270]){
+    const text=await pageText(await saveWithEdit(bytes,cell.a,rotation));
+    assert.ok(!text.includes('SAMPLE TWO')&&text.includes('SAMPLE NEW'),rotation+'° '+text);
+    assert.equal((text.match(/SAMPLE ONE/g)||[]).length,2,rotation+'° lost a neighbouring cell: '+text);
+  }
+});
+test('review 5: partial bold (boldRanges) counts as a change and survives apply',()=>{
+  const line={text:'발행일: 2026-11-28',size:11,x0:10,x1:120,top:5,bottom:16,baseline:14,font:{font:'gothic',bold:false,italic:false,sourceName:'X'},erase:[0,0,1,1],cover:[0,0,1,1]};
+  const a=L.draft(line,{id:'b',width:400,height:400});
+  assert.equal(L.unchanged(a),true);
+  Object.assign(a,T.toggleBold(a,5,9));
+  assert.deepEqual(plain(a.boldRanges),[{start:5,end:9}]);
+  assert.equal(L.unchanged(a),false,'bold digits were treated as no change');
 });

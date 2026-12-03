@@ -98,6 +98,16 @@
   const both=await texts(await exported());assert(both.filter(t=>t.includes('2026-12-03 09:30')&&!t.includes('2026-11-28')).length===2,'duplicate export');
   record('Rotation, reordering, duplication and selected-page export keep the correction');
 
+  // Review fixes: partial bold survives apply; a line crossing the watermark is refused.
+  await show(page);setTool('textfix');await until(()=>lineEditState?.uid===page.uid&&!$('lineEditHint').hidden,'mode again');
+  clickLine(date);await until(()=>textEditing?.a.lineEdit,'reopen for bold');
+  input.focus();input.setSelectionRange(5,9);toggleTextBold();await textUpdate;
+  input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));await until(()=>!textEditing,'apply bold');
+  const bolded=page.annots.find(x=>x.lineEdit);assert(JSON.stringify(bolded?.boldRanges)==='[{"start":5,"end":9}]','partial bold lost '+JSON.stringify(bolded?.boldRanges));
+  const footer=lineEditState.lines.find(l=>l.text.startsWith('이 문서는'));assert(footer&&!footer.editable&&footer.reason==='overlap','footer '+footer?.reason);
+  clickLine(footer);await until(()=>/겹쳐/.test(toastText()),'overlap reason');assert(!textEditing,'overlap line opened an editor');
+  [text]=await texts(await exported([page]));const flat=text.replace(/\s+/g,'');assert(flat.includes('발행일:2026-12-0309:30')&&!flat.includes('2026-11-28'),'bold export '+text);
+  record('Partial bold ("2026") survives apply; the footer crossing the watermark is refused with a reason');
   // A layered document is refused with a reason.
   const layered=await PDFLib.PDFDocument.create(),lp=layered.addPage([300,200]);lp.drawText('LAYER SAMPLE 2026',{x:30,y:120,size:14});
   layered.catalog.set(PDFLib.PDFName.of('OCProperties'),layered.context.obj({OCGs:[],D:{Order:[]}}));

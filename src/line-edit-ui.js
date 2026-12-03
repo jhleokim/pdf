@@ -2,6 +2,12 @@
 let lineEditState=null,lineEditToken=0,lineEditResume=false,lineEditPicking=false;
 const lineEditCache=new WeakMap();
 const lineEditPage=()=>pages.find(p=>p.uid===previewUid);
+// One parsed copy per source, used to read marked-content properties of its pages.
+const lineEditParsed=new WeakMap();
+function lineEditSource(source){
+  if(!lineEditParsed.has(source)){const task=PDFLib.PDFDocument.load(source.libBytes,{updateMetadata:false});lineEditParsed.set(source,task);task.catch(()=>lineEditParsed.delete(source));}
+  return lineEditParsed.get(source);
+}
 function lineEditAnalysis(p){
   const source=docs.get(p.docId);if(!source)return Promise.reject(Error('원본 문서를 찾지 못했습니다.'));
   let map=lineEditCache.get(source);if(!map)lineEditCache.set(source,map=new Map());
@@ -11,11 +17,15 @@ function lineEditAnalysis(p){
       catch(e){if(e.code==='PRIVACY_OPTIONAL_CONTENT')return {lines:[],reason:'layers'};throw e;}
       const page=await source.pdfjsDoc.getPage(p.srcIndex+1),viewport=page.getViewport({scale:1,rotation:page.rotate});
       // The operator list resolves the page fonts in commonObjs and exposes Tr 3/7.
-      const [content,ops]=await Promise.all([page.getTextContent(),page.getOperatorList()]);
+      // Annotation appearances are left out so its glyphs align with the text content.
+      const [content,ops,annotations,parsed]=await Promise.all([page.getTextContent(),page.getOperatorList({annotationMode:pdfjsLib.AnnotationMode.DISABLE}),page.getAnnotations(),lineEditSource(source).catch(()=>null)]);
       const fonts=new Map();
       for(const item of content.items)if(item.fontName&&!fonts.has(item.fontName)){let font=null;try{font=page.commonObjs.get(item.fontName);}catch(_){}fonts.set(item.fontName,font);}
-      const hidden=PDFLineEdit.hiddenItems(content,ops,pdfjsLib.OPS),invisible=PDFLineEdit.invisibleFonts(ops,pdfjsLib.OPS);
-      return {...PDFLineEdit.analyze(content,viewport,{fonts,hidden,invisible}),unit:page.userUnit||1,page};
+      // ActualText spans keep the old wording extractable after the glyphs are erased.
+      // If the page cannot be parsed here, the save step still refuses such lines.
+      let marked={flags:[],any:false};try{if(parsed)marked=PDFLineEdit.actualTextShows(PDFLib,parsed,parsed.getPage(p.srcIndex).node);}catch(_){}
+      const flags=PDFLineEdit.itemFlags(content,ops,pdfjsLib.OPS,marked.flags),invisible=PDFLineEdit.invisibleFonts(ops,pdfjsLib.OPS);
+      return {...PDFLineEdit.analyze(content,viewport,{fonts,hidden:flags?.hidden??null,actual:flags?.actual??null,actualAny:!flags&&marked.any,invisible,annotations}),unit:page.userUnit||1,page};
     })();
     map.set(p.srcIndex,task);task.catch(()=>map.delete(p.srcIndex));
   }
