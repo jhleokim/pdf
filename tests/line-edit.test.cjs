@@ -22,9 +22,9 @@ async function analyzeFirstPage(bytes){
   const pdf=await ctx.pdfjsLib.getDocument({data:bytes.slice(),isEvalSupported:false,disableFontFace:true}).promise;
   const page=await pdf.getPage(1),viewport=page.getViewport({scale:1,rotation:page.rotate});
   // Same inputs as lineEditAnalysis() in src/line-edit-ui.js.
-  const [content,ops,annotations,parsed]=await Promise.all([page.getTextContent(),page.getOperatorList({annotationMode:ctx.pdfjsLib.AnnotationMode.DISABLE}),page.getAnnotations(),P.PDFDocument.load(bytes,{updateMetadata:false})]);
+  const [content,raw,ops,annotations,parsed]=await Promise.all([page.getTextContent(),page.getTextContent({disableNormalization:true}),page.getOperatorList({annotationMode:ctx.pdfjsLib.AnnotationMode.DISABLE}),page.getAnnotations(),P.PDFDocument.load(bytes,{updateMetadata:false})]);
   const fonts=new Map();for(const item of content.items)if(item.fontName&&!fonts.has(item.fontName)){let f=null;try{f=page.commonObjs.get(item.fontName);}catch(_){}fonts.set(item.fontName,f);}
-  const marked=L.actualTextShows(P,parsed,parsed.getPage(0).node),flags=L.itemFlags(content,ops,ctx.pdfjsLib.OPS,marked.flags);
+  const marked=L.actualTextShows(P,parsed,parsed.getPage(0).node),flags=L.itemFlags(content,ops,ctx.pdfjsLib.OPS,marked.flags,raw);
   const result=L.analyze(content,viewport,{fonts,hidden:flags?.hidden??null,actual:flags?.actual??null,actualAny:!flags&&marked.any,invisible:L.invisibleFonts(ops,ctx.pdfjsLib.OPS),annotations});
   return {pdf,page,viewport,result,marked};
 }
@@ -232,4 +232,27 @@ test('review 5: partial bold (boldRanges) counts as a change and survives apply'
   Object.assign(a,T.toggleBold(a,5,9));
   assert.deepEqual(plain(a.boldRanges),[{start:5,end:9}]);
   assert.equal(L.unchanged(a),false,'bold digits were treated as no change');
+});
+test('re-review: an fi ligature (U+FB01) under ActualText blocks only its own line, not the date below',async()=>{
+  // Title "o f fi c e" drawn with Times-Roman, code 1 mapped to the /fi glyph; /ActualText (office) on the title only.
+  const ligature=String.fromCharCode(1);
+  const bytes=await makePdf(async(P,doc,page,name)=>{
+    const times=doc.context.register(doc.context.obj({Type:'Font',Subtype:'Type1',BaseFont:'Times-Roman',Encoding:{Type:'Encoding',BaseEncoding:'WinAnsiEncoding',Differences:[1,P.PDFName.of('fi')]}}));
+    page.node.Resources().lookup(P.PDFName.of('Font')).set(P.PDFName.of('FT'),times);
+    setContent(P,doc,page,`/Span <</ActualText (office)>> BDC BT /FT 24 Tf 40 340 Td (of${ligature}ce) Tj ET EMC BT ${name} 12 Tf 40 60 Td (SAMPLE DATE 2026-12-03) Tj ET`);
+  });
+  const {pdf,page,result}=await analyzeFirstPage(bytes);
+  try{
+    // Without the unnormalised content the glyph counts disagree (fi -> f + i) and the whole page would be blocked.
+    const ops=await page.getOperatorList({annotationMode:ctx.pdfjsLib.AnnotationMode.DISABLE}),normal=await page.getTextContent();
+    assert.equal(L.itemFlags(normal,ops,ctx.pdfjsLib.OPS,[true,false]),null,'the reproduction no longer misaligns');
+    const title=result.lines.find(l=>/^of/.test(l.text)),date=result.lines.find(l=>l.text==='SAMPLE DATE 2026-12-03');
+    assert.ok(title&&date,result.lines.map(l=>l.text).join(' | '));
+    assert.equal(title.reason,'actualtext');
+    assert.equal(date.editable,true,'date line blocked: '+date.reason);
+  }finally{await pdf.destroy();}
+  const edit=await forcedEdit(bytes,'SAMPLE DATE','SAMPLE DATE 2026-12-04'),saved=await pageText(await saveWithEdit(bytes,edit.a));
+  assert.ok(saved.includes('SAMPLE DATE 2026-12-04')&&!saved.includes('2026-12-03'),saved);
+  // The untouched title keeps its text (MuPDF may print the ligature as "offi ce").
+  assert.ok(saved.replace(/\s+/g,'').includes('office'),'title lost: '+saved);
 });

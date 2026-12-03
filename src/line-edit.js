@@ -54,9 +54,12 @@
   }
   // Per text item: drawn invisibly, or inside an ActualText span? Aligns the glyphs
   // of each show operator (in drawing order; `marked[k]` flags the k-th show) with
-  // the text content items. Returns null when they disagree (ligature normalisation
-  // etc.), so callers fall back to invisibleFonts() / a page-wide ActualText rule.
-  function itemFlags(content,ops,OPS,marked=[]){
+  // the text content items. `raw` is the same page's getTextContent() with
+  // {disableNormalization:true}: its strings keep ligatures such as U+FB01 as one
+  // character, like the operator list glyphs, so counts agree. Returns null when
+  // they still disagree, so callers fall back to invisibleFonts() / a page-wide
+  // ActualText rule. Indices refer to `content.items` (same order as `raw`).
+  function itemFlags(content,ops,OPS,marked=[],raw=null){
     const flags=[],stack=[];let mode=0,show=0;
     const shows=new Set([OPS.showText,OPS.showSpacedText,OPS.nextLineShowText,OPS.nextLineSetSpacingShowText]);
     const fn=ops?.fnArray||[],args=ops?.argsArray||[];
@@ -67,7 +70,8 @@
       else if(op===OPS.setTextRenderingMode)mode=Number(args[i]?.[0])||0;
       else if(shows.has(op)){const actual=!!marked[show++];for(const glyph of args[i]?.[0]||[])if(glyph&&typeof glyph==='object')for(const ch of String(glyph.unicode||'').replace(/\s/g,''))flags.push([(mode&3)===3,actual]);}
     }
-    const items=content?.items||[],counts=items.map(item=>[...String(item.str||'').replace(/\s/g,'')].length);
+    const normal=content?.items||[],items=raw?.items?.length===normal.length?raw.items:normal;
+    const counts=items.map(item=>[...String(item.str||'').replace(/\s/g,'')].length);
     if(counts.reduce((a,b)=>a+b,0)!==flags.length)return null;
     const hidden=new Set(),actual=new Set();let k=0;
     items.forEach((item,i)=>{let n=0,m=0;for(let j=0;j<counts[i];j++){const [h,a]=flags[k++];if(h)n++;if(a)m++;}if(counts[i]&&n*2>counts[i])hidden.add(i);if(m)actual.add(i);});

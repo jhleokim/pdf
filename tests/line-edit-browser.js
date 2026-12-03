@@ -115,6 +115,14 @@
   await until(()=>/레이어/.test($('lineEditHint').textContent),'layer hint');
   clickLine({box:[.1,.3,.6,.45]});await until(()=>/레이어/.test(toastText()),'layer toast');assert(!textEditing,'layer editor opened');
   record('Layered documents are refused with a reason');
+  // A page with a pending Redact annotation: every guide is shown as blocked.
+  const pending=await PDFLib.PDFDocument.create(),rp=pending.addPage([300,200]);rp.drawText('SAMPLE EDIT',{x:30,y:150,size:14});rp.drawText('SAMPLE KEEP',{x:30,y:40,size:14});
+  rp.node.set(PDFLib.PDFName.of('Annots'),pending.context.obj([pending.context.register(pending.context.obj({Type:'Annot',Subtype:'Redact',Rect:[20,30,200,60]}))]));
+  await load(await pending.save(),'sample-redact.pdf');const redactPage=pages.at(-1);await show(redactPage);setTool('textfix');
+  await until(()=>lineEditState?.uid===redactPage.uid&&document.querySelector('#pvOverlay .line-edit-guide'),'redact guides');
+  assert(/Redact/.test($('lineEditHint').textContent),'redact hint '+$('lineEditHint').textContent);
+  assert(!document.querySelector('#pvOverlay .line-edit-guide:not(.blocked)'),'editable guide shown on a Redact page');
+  record('A page with a pending Redact annotation shows only blocked lines and a reason');
   setTool('none');await show(page);
   assert(!external.length,'external requests: '+external.join(', '));
   record('No external network requests');
