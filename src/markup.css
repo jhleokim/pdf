@@ -134,3 +134,9 @@
 @media(prefers-reduced-motion:reduce){.blank-page-ghost,.blank-insertion{transition:none!important;animation:none!important}}
 
 .app-version{background:transparent;border:0;padding:3px 4px;cursor:pointer;pointer-events:auto}.app-version:hover{color:var(--ink-2)}
+
+/* 글자 고치기: editable lines (solid) and lines that cannot be edited (dashed). */
+#pvOverlay.line-edit-mode{cursor:text}
+#pvOverlay .line-edit-guide{fill:#0a8f8312;stroke:#0a8f83;stroke-width:1.5px;vector-effect:non-scaling-stroke;pointer-events:none}
+#pvOverlay .line-edit-guide.blocked{fill:none;stroke:#8a9191;stroke-dasharray:4 3}
+#pvOverlay .line-edit-cover{pointer-events:none}

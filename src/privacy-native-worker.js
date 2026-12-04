@@ -90,10 +90,83 @@ export async function process(data,progress=()=>{}){
   }finally{doc.destroy();M.emptyStore();}
 }
 
+// Line text editing (issue #68): remove only the glyphs inside each edited
+// line band. Images, vector art and text outside the band stay untouched; the
+// document is rewritten in full so the old content stream is not retained.
+function pageChars(page){
+  const text=page.toStructuredText(),chars=[];
+  try{text.walk({onChar(c,origin,font,size,q){
+    if(!String(c).trim())return;
+    chars.push({c:String(c),cx:(q[0]+q[2]+q[4]+q[6])/4,cy:(q[1]+q[3]+q[5]+q[7])/4,key:c+'@'+origin[0].toFixed(1)+','+origin[1].toFixed(1)});
+  }});}finally{text.destroy();}
+  return chars;
+}
+function pageText(page){const text=page.toStructuredText();try{return text.asText().replace(/\s+/g,'');}finally{text.destroy();}}
+function occurrences(hay,needle){let n=0,i=0;if(!needle)return 0;while((i=hay.indexOf(needle,i))>=0){n++;i+=needle.length;}return n;}
+// A glyph belongs to the edited line when its centre lies in the band, widened
+// across the band (never along it) by half the band thickness.
+function inBand(ch,band){
+  const [x1,y1,x2,y2]=band.box,px=band.turn?(x2-x1)/2:0,py=band.turn?0:(y2-y1)/2;
+  return ch.cx>=x1-px&&ch.cx<=x2+px&&ch.cy>=y1-py&&ch.cy<=y2+py;
+}
+export async function eraseText(data,progress=()=>{}){
+  const doc=M.Document.openDocument(data.bytes,'application/pdf');
+  try{
+    if(!doc.isPDF())throw Error('PDF 문서가 아닙니다.');doc.disableJS();
+    const trailer=doc.getTrailer(),root=trailer.get('Root'),layers=root.get('OCProperties');
+    try{if(!layers.isNull())throw Error('레이어 표시 설정이 있는 PDF의 글자는 고칠 수 없습니다.');}
+    finally{layers.destroy();root.destroy();trailer.destroy();}
+    if(data.masks.length!==doc.countPages())throw Error('글자 고치기 페이지 대응이 일치하지 않습니다.');
+    let erased=0,pages=0;
+    for(let i=0;i<data.masks.length;i++){
+      const masks=data.masks[i];if(masks.length){
+        const page=doc.loadPage(i),n=i+1;
+        try{
+          // applyRedactions() would also apply Redact annotations already in the source.
+          if(page.getAnnotations().some(a=>a.getType()==='Redact'))throw Error(n+'쪽에 아직 적용하지 않은 가리기(Redact) 주석이 있어 글자를 고칠 수 없습니다. 문서는 저장하지 않았습니다.');
+          const [x,y,r,b]=page.getBounds(),w=r-x,h=b-y,bands=[];
+          for(const mask of masks){
+            const spec=Array.isArray(mask)?{rect:mask}:mask,rect=spec?.rect;
+            if(!Array.isArray(rect)||rect.length!==4||!rect.every(Number.isFinite)||rect[2]<=0||rect[3]<=0)throw Error('잘못된 글자 고치기 영역입니다.');
+            const [nx,ny,nw,nh]=rect,x1=Math.max(0,nx),y1=Math.max(0,ny),x2=Math.min(1,nx+nw),y2=Math.min(1,ny+nh);
+            if(x2<=x1||y2<=y1)throw Error('글자 고치기 영역이 페이지 밖에 있습니다.');
+            bands.push({box:[x+x1*w,y+y1*h,x+x2*w,y+y2*h],turn:!!spec.turn,text:String(spec.text||'').replace(/\s+/g,'')});
+          }
+          const before=pageChars(page),textBefore=pageText(page);
+          for(const band of bands){
+            const found=before.filter(ch=>inBand(ch,band)).length;
+            if(!found)throw Error(n+'쪽에서 고칠 줄의 원래 글자를 찾지 못해 저장하지 않았습니다.');
+            erased+=found;
+            const a=page.createAnnotation('Redact');try{a.setRect(band.box);a.update();}finally{a.destroy();}
+          }
+          page.applyRedactions(false,M.PDFPage.REDACT_IMAGE_NONE,M.PDFPage.REDACT_LINE_ART_NONE,M.PDFPage.REDACT_TEXT_REMOVE);
+          const after=pageChars(page),textAfter=pageText(page);
+          if(after.some(ch=>bands.some(band=>inBand(ch,band))))throw Error(n+'쪽의 원래 글자를 완전히 지우지 못해 저장하지 않았습니다.');
+          // Text replaced by /ActualText stays extractable although its glyphs are gone.
+          const wanted=new Map();for(const band of bands)if(band.text)wanted.set(band.text,(wanted.get(band.text)||0)+1);
+          for(const [text,k] of wanted){const had=occurrences(textBefore,text);if(had&&occurrences(textAfter,text)>had-k)throw Error(n+'쪽의 고친 줄에 대체 텍스트(ActualText)가 있어 옛 문구가 검색에 남으므로 저장하지 않았습니다.');}
+          // Every glyph outside the edited lines must survive (MuPDF removes touched glyphs).
+          const left=new Map();for(const ch of after)left.set(ch.key,(left.get(ch.key)||0)+1);
+          for(const ch of before){
+            if(bands.some(band=>inBand(ch,band)))continue;
+            const k=left.get(ch.key)||0;
+            if(!k)throw Error(n+'쪽의 고친 줄과 겹친 다른 글자("'+ch.c+'")까지 지워져 저장하지 않았습니다.');
+            left.set(ch.key,k-1);
+          }
+          pages++;
+        }finally{page.destroy();}
+      }
+      progress(i+1,data.masks.length);await new Promise(r=>setTimeout(r,0));
+    }
+    const out=doc.saveToBuffer('garbage=2,compress=yes');
+    try{return {bytes:out.asUint8Array().slice(),erased,pages};}finally{out.destroy();}
+  }finally{doc.destroy();M.emptyStore();}
+}
+
 if(typeof WorkerGlobalScope!=='undefined'){
   self.onmessage=async({data})=>{
     try{const progress=(done,total)=>postMessage({id:data.id,done,total});
-      const result=data.operation==='placements'?await imagePlacements(data.bytes,progress):await process(data,progress);
+      const result=data.operation==='placements'?await imagePlacements(data.bytes,progress):data.operation==='erase-text'?await eraseText(data,progress):await process(data,progress);
       postMessage({id:data.id,result},result.bytes?[result.bytes.buffer]:[]);}
     catch(e){postMessage({id:data.id,error:e.message||String(e)});}
   };

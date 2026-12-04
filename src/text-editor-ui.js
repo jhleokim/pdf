@@ -137,6 +137,6 @@ document.addEventListener('pointerdown',e=>{
 });
 document.addEventListener('keydown',e=>{
   if(e.isComposing||e.ctrlKey||e.metaKey||e.altKey||e.target.closest('input,textarea,select,dialog')||document.querySelector('dialog[open]')||$('modal').classList.contains('open')||document.body.classList.contains('is-busy')||!previewUid||proMode!=='basic')return;
-  const tool={v:'none',t:'text',h:'highlight'}[e.key.toLowerCase()];
+  const tool={v:'none',t:'text',h:'highlight',e:'textfix'}[e.key.toLowerCase()];
   if(tool){e.preventDefault();setTool(tool);if(tool!=='none'&&!isMobile())void setEditingFocus(true);}
 });
