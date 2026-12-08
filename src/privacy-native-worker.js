@@ -219,7 +219,7 @@ function pageWords(page,x0,y0,w,h){
 export async function rasterize(data,progress=()=>{}){
   const doc=openForSave(data.bytes);
   try{
-    const dpi=Math.min(400,Math.max(72,Number(data.options?.dpi)||200)),quality=Math.min(95,Math.max(40,Number(data.options?.quality)||82));
+    const dpi=Math.min(400,Math.max(72,Number(data.options?.dpi)||200)),quality=Math.min(95,Math.max(40,Number(data.options?.quality)||82)),keepText=data.options?.text!==false;
     // Comments and filled fields become page content first, so their text
     // is searchable in the result as well as visible in the image.
     doc.bake(true,true);
@@ -232,7 +232,7 @@ export async function rasterize(data,progress=()=>{}){
         // Very large sheets are capped so one page cannot exhaust browser memory.
         const scale=Math.min(dpi/72,Math.sqrt(RASTER_MAX_PIXELS/(w*h)));
         pix=page.toPixmap([scale,0,0,scale,0,0],M.ColorSpace.DeviceRGB,false,true);
-        pages.push({width:w,height:h,jpeg:pix.asJPEG(quality,false).slice(),words:pageWords(page,x0,y0,w,h)});
+        pages.push({width:w,height:h,jpeg:pix.asJPEG(quality,false).slice(),words:keepText?pageWords(page,x0,y0,w,h):[]});
       }finally{pix?.destroy();page.destroy();}
       progress(i+1,total);await new Promise(r=>setTimeout(r,0));
     }

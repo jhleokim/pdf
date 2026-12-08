@@ -5,7 +5,7 @@
   const items=[
     ['normal','일반 PDF','편집한 내용을 그대로 저장'],
     ['flatten','주석·양식 합치기','다른 프로그램의 메모·입력 칸을 페이지에 고정'],
-    ['image','이미지로 고정','수정을 막고 글자 검색은 유지']
+    ['image','이미지로 고정','페이지를 이미지로 바꿔 수정을 막음']
   ];
   const menu=document.createElement('div');menu.id='saveFormatMenu';menu.className='page-context-menu save-format-menu';menu.hidden=true;
   menu.setAttribute('role','menu');menu.setAttribute('aria-label','저장 방식');

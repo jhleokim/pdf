@@ -9,7 +9,8 @@
     <fieldset class="pdf-save-format" id="basicSaveFormat"><legend>저장 방식</legend>
       <label><input type="radio" name="pdfSaveFormat" id="basicSaveFormatNormal" value="normal" checked><span><strong>일반 PDF</strong><small>편집한 내용을 그대로 저장</small></span></label>
       <label><input type="radio" name="pdfSaveFormat" id="basicSaveFormatFlatten" value="flatten"><span><strong>주석·양식 합치기</strong><small>다른 프로그램에서 단 메모·입력 칸을 페이지에 고정</small></span></label>
-      <label><input type="radio" name="pdfSaveFormat" id="basicSaveFormatImage" value="image"><span><strong>이미지로 고정</strong><small>페이지를 이미지로 바꿔 수정을 막음 · 글자 검색은 유지</small></span></label>
+      <label><input type="radio" name="pdfSaveFormat" id="basicSaveFormatImage" value="image"><span><strong>이미지로 고정</strong><small>페이지를 이미지로 바꿔 수정을 막음</small></span></label>
+      <label class="pdf-save-suboption" id="basicSaveImageTextRow" hidden><input type="checkbox" id="basicSaveImageText" checked><span><strong>글자 검색 유지</strong><small>원래 글자(OCR 포함)를 보이지 않게 다시 넣음 · 끄면 검색·복사 안 됨</small></span></label>
     </fieldset>
     <label class="pdf-filename-label" for="basicSaveFilename">파일 이름</label>
     <div class="pdf-filename"><input id="basicSaveFilename" type="text" maxlength="100" autocomplete="off" spellcheck="false" aria-describedby="basicFilenameError"><span>.pdf</span></div>
