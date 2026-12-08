@@ -68,6 +68,11 @@ test('rasterize keeps comment and form text searchable, not only visible',async(
  const text=result.pages[0].words.map(w=>w.text).join(' ');assert(text.includes('BODY TEXT'));assert(text.includes('FIELD VALUE'),'Form value found: '+text);
 });
 
+test('rasterize without text returns images only',async()=>{
+ const [engine]=await runtime,result=await engine.rasterize({bytes:await sourceWithMarkup(),options:{dpi:72,text:false}});
+ assert.equal(result.pages.length,1);assert.deepEqual(result.pages[0].words,[]);assert(result.pages[0].jpeg.length>100);
+});
+
 test('rasterize caps very large pages instead of exhausting memory',async()=>{
  const [engine,M]=await runtime,d=await P.PDFDocument.create();d.addPage([14400,14400]);
  const result=await engine.rasterize({bytes:await d.save(),options:{dpi:400}});
@@ -83,15 +88,15 @@ test('non-PDF input is rejected by both save formats',async()=>{
 function dialogHarness({mode='basic',remembered='normal'}={}){
  const source=fs.readFileSync(path.join(__dirname,'../src/save-ui.js'),'utf8'),elements=new Map(),applied=[];
  const element=id=>{if(!elements.has(id))elements.set(id,{id,open:false,hidden:false,checked:false,value:'',textContent:'',dataset:{},listeners:{},addEventListener(type,fn){this.listeners[type]=fn;},setAttribute(){},focus(){},select(){},close(){this.open=false;},showModal(){this.open=true;}});return elements.get(id);};
- const stored={value:remembered};
+ const stored={value:remembered,text:true};
  const formats={normal:{label:'일반 PDF',status:''},flatten:{label:'주석·양식 합친 PDF',status:'합치는 중'},image:{label:'이미지 PDF',status:'바꾸는 중'}};
  const ctx=vm.createContext({console,AbortController,structuredClone,Uint8Array,Map,Set,
   $:element,pages:[{uid:'p1',docId:'d1',srcIndex:0,annots:[]}],docs:new Map(),proMode:mode,proResult:null,textUpdate:Promise.resolve(),textEditPending:false,
   document:{body:{classList:{contains:()=>false}}},PDFSource:{filename:()=> 'doc'},selected:()=>ctx.pages,finishTextEdit:()=>true,proFingerprint:()=> 'f',confirmDocumentExport:async()=>true,
   buildEditedDocument:async()=>({save:async()=>new Uint8Array([1,2,3])}),finalizePrivateExport:async d=>d,idle:async()=>{},formatBytes:b=>b+'B',downloadPdf(){},
   readProOptions:()=>({}),buildProExport:async()=>({bytes:new Uint8Array([9])}),publishProExport(){},cancelLivePreview(){},scheduleLivePreview(){},toast(){},
-  PDFSaveFormat:{formats,valid:f=>Object.hasOwn(formats,f),remembered:()=>stored.value,remember:f=>stored.value=f,
-   apply:async(bytes,format)=>{applied.push(format);return {bytes:new Uint8Array([format==='image'?7:5]),detail:format+' done'};}}});
+  PDFSaveFormat:{formats,valid:f=>Object.hasOwn(formats,f),remembered:()=>stored.value,remember:f=>stored.value=f,imageText:()=>stored.text,rememberImageText:v=>stored.text=v,
+   apply:async(bytes,format,options)=>{applied.push(format+(format==='image'&&!options.keepText?':notext':''));return {bytes:new Uint8Array([format==='image'?7:5]),detail:format+' done'};}}});
  vm.runInContext(source,ctx);
  return {ctx,applied,element,stored,state:()=>vm.runInContext('basicSaveState',ctx)};
 }
@@ -105,6 +110,14 @@ test('the format picked from the menu is exported and shown in the dialog',async
  assert.equal(h.state().format,'image');assert.equal(h.state().bytes[0],7);assert.equal(h.stored.value,'image');
  // Changing the page scope keeps the chosen format.
  await h.ctx.changeBasicSaveScope('selected');assert.equal(h.state().format,'image');assert.deepEqual(h.applied,['flatten','image','image']);
+});
+test('image PDF text can be turned off, is remembered, and only shows for image',async()=>{
+ const h=dialogHarness();await h.ctx.openBasicSaveDialog({format:'flatten'});assert.equal(h.element('basicSaveImageTextRow').hidden,true);
+ await h.ctx.changeBasicSave({format:'image'});await h.state().pending;assert.equal(h.element('basicSaveImageTextRow').hidden,false);assert.equal(h.element('basicSaveImageText').checked,true);
+ const box=h.element('basicSaveImageText');box.checked=false;box.listeners.change({target:box});await h.state().pending;
+ assert.equal(h.stored.text,false);assert.equal(h.state().imageText,false);assert.match(h.element('basicSaveSummary').textContent,/글자 없음/);
+ assert.deepEqual(h.applied,['flatten','image','image:notext']);
+ const next=dialogHarness();next.stored.text=false;await next.ctx.openBasicSaveDialog({format:'image'});assert.deepEqual(next.applied,['image:notext']);assert.equal(next.element('basicSaveImageText').checked,false);
 });
 test('a plain save uses the remembered format; normal skips the extra step',async()=>{
  let h=dialogHarness({remembered:'image'});await h.ctx.openBasicSaveDialog();assert.equal(h.state().format,'image');assert.deepEqual(h.applied,['image']);

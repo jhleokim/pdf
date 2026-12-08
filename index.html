@@ -1345,6 +1345,9 @@ body[data-mode=pro].pro-preview-open .pfoot{height:30px;font-size:9px}
 .pdf-save-format label:has(:checked){border-color:var(--accent);background:var(--accent-wash)}
 .pdf-save-format input{margin:0;accent-color:var(--accent);flex:none}
 .pdf-save-format label>span{display:flex;flex-direction:column;gap:2px;min-width:0}
+.pdf-save-format .pdf-save-suboption{margin:-2px 0 0 26px;min-height:40px;border-style:dashed;background:none}
+.pdf-save-format .pdf-save-suboption:has(:checked){border-color:var(--line);background:none}
+.pdf-save-format .pdf-save-suboption[hidden]{display:none}
 .pdf-save-format strong{font-size:12px;font-weight:600}.pdf-save-format small{font-size:11px;line-height:1.4;color:var(--ink-2)}
 /* Split save button: plain click saves, the arrow (or long press / right click) picks the format. */
 #btnSave,#mbSave{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
@@ -4143,7 +4146,7 @@ DEALINGS IN THE FONT SOFTWARE.
 
 -->
 <!-- app-version:start -->
-<button id="appLicenseOpen" class="app-version" title="버전 및 오픈소스 라이선스" aria-label="버전 6.6.0, 라이선스 보기">v6.6.0</button>
+<button id="appLicenseOpen" class="app-version" title="버전 및 오픈소스 라이선스" aria-label="버전 6.6.1, 라이선스 보기">v6.6.1</button>
 <!-- app-version:end -->
 <!-- stamp-dialog:start -->
 <dialog id="stampEditor" class="stamp-editor" aria-labelledby="stampEditorTitle">
@@ -5034,7 +5037,8 @@ Apache License
     <fieldset class="pdf-save-format" id="basicSaveFormat"><legend>저장 방식</legend>
       <label><input type="radio" name="pdfSaveFormat" id="basicSaveFormatNormal" value="normal" checked><span><strong>일반 PDF</strong><small>편집한 내용을 그대로 저장</small></span></label>
       <label><input type="radio" name="pdfSaveFormat" id="basicSaveFormatFlatten" value="flatten"><span><strong>주석·양식 합치기</strong><small>다른 프로그램에서 단 메모·입력 칸을 페이지에 고정</small></span></label>
-      <label><input type="radio" name="pdfSaveFormat" id="basicSaveFormatImage" value="image"><span><strong>이미지로 고정</strong><small>페이지를 이미지로 바꿔 수정을 막음 · 글자 검색은 유지</small></span></label>
+      <label><input type="radio" name="pdfSaveFormat" id="basicSaveFormatImage" value="image"><span><strong>이미지로 고정</strong><small>페이지를 이미지로 바꿔 수정을 막음</small></span></label>
+      <label class="pdf-save-suboption" id="basicSaveImageTextRow" hidden><input type="checkbox" id="basicSaveImageText" checked><span><strong>글자 검색 유지</strong><small>원래 글자(OCR 포함)를 보이지 않게 다시 넣음 · 끄면 검색·복사 안 됨</small></span></label>
     </fieldset>
     <label class="pdf-filename-label" for="basicSaveFilename">파일 이름</label>
     <div class="pdf-filename"><input id="basicSaveFilename" type="text" maxlength="100" autocomplete="off" spellcheck="false" aria-describedby="basicFilenameError"><span>.pdf</span></div>
@@ -12284,7 +12288,7 @@ Copyright (c) Microsoft Corporation. All rights reserved.
 </script>
 <!-- ocr-table-worker-source:end -->
 <!-- privacy-assets:start -->
-<script>globalThis.PDFPrivacyAssets={"worker":{"url":"/privacy/4b6eeb98c25f1999769e8ecda9be46fc6de3db4ca77c75f8142acb4e66ea2394.zlib","sha256":"4b6eeb98c25f1999769e8ecda9be46fc6de3db4ca77c75f8142acb4e66ea2394","bytes":28816},"wasm":{"url":"/privacy/32050f81d0fe9f27482334f2bc3b7f7f7fdeb5e229a07c219fa41ca1d6f65a2e.zlib","sha256":"32050f81d0fe9f27482334f2bc3b7f7f7fdeb5e229a07c219fa41ca1d6f65a2e","bytes":4750395}}</script>
+<script>globalThis.PDFPrivacyAssets={"worker":{"url":"/privacy/73281eae8d1b1074850ee097160111a9e410fde21124a55eb48b14997a0353ce.zlib","sha256":"73281eae8d1b1074850ee097160111a9e410fde21124a55eb48b14997a0353ce","bytes":28824},"wasm":{"url":"/privacy/32050f81d0fe9f27482334f2bc3b7f7f7fdeb5e229a07c219fa41ca1d6f65a2e.zlib","sha256":"32050f81d0fe9f27482334f2bc3b7f7f7fdeb5e229a07c219fa41ca1d6f65a2e","bytes":4750395}}</script>
 
 <!-- privacy-assets:end -->
 <!-- app-license:start -->
@@ -18414,16 +18418,19 @@ syncHighlightControls();
     flatten:{label:'주석·양식 합친 PDF',status:'주석과 입력 양식을 페이지에 합치는 중…'},
     image:{label:'이미지 PDF',status:'페이지를 이미지로 바꾸는 중…'}
   };
-  const STORAGE_KEY='pdf-studio-save-format';
+  const STORAGE_KEY='pdf-studio-save-format',TEXT_KEY='pdf-studio-save-image-text';
   const valid=format=>Object.hasOwn(formats,format);
   function remembered(){try{const value=root.localStorage?.getItem(STORAGE_KEY);return valid(value)?value:'normal';}catch{return 'normal';}}
   function remember(format){if(!valid(format))return;try{root.localStorage?.setItem(STORAGE_KEY,format);}catch{}}
+  // Image PDF keeps the page text searchable unless the user turns it off.
+  function imageText(){try{return root.localStorage?.getItem(TEXT_KEY)!=='off';}catch{return true;}}
+  function rememberImageText(on){try{root.localStorage?.setItem(TEXT_KEY,on?'on':'off');}catch{}}
   async function flatten(bytes,{signal,onProgress}={}){
     const result=await PDFPrivacyNative.flatten(bytes,{signal,onProgress});signal?.throwIfAborted();
     return {bytes:result.bytes,detail:result.annotations+result.fields?'주석 '+result.annotations+'개 · 입력 칸 '+result.fields+'개를 페이지에 합쳤습니다':'합칠 주석·입력 칸이 없어 일반 저장과 내용이 같습니다'};
   }
-  async function image(bytes,{signal,onProgress,dpi=200,quality=82}={}){
-    const result=await PDFPrivacyNative.rasterize(bytes,{signal,onProgress,options:{dpi,quality}});signal?.throwIfAborted();
+  async function image(bytes,{signal,onProgress,dpi=200,quality=82,keepText=true}={}){
+    const result=await PDFPrivacyNative.rasterize(bytes,{signal,onProgress,options:{dpi,quality,text:keepText}});signal?.throwIfAborted();
     const P=PDFLib,doc=await P.PDFDocument.create(),pageIds=[],records=[];
     for(let i=0;i<result.pages.length;i++){
       signal?.throwIfAborted();
@@ -18432,14 +18439,14 @@ syncHighlightControls();
       pageIds.push(uid);if(page.words.length)records.push({uid,words:page.words});
     }
     const text=records.length?await PDFOCR.apply(doc,records,{pageIds,signal}):{pages:0,words:0};signal?.throwIfAborted();
-    return {bytes:await doc.save({useObjectStreams:true}),detail:text.words?dpi+'dpi 이미지 · 글자 검색 유지':dpi+'dpi 이미지 · 검색할 글자 없음'};
+    return {bytes:await doc.save({useObjectStreams:true}),detail:!keepText?dpi+'dpi 이미지 · 글자 없음(검색·복사 안 됨)':text.words?dpi+'dpi 이미지 · 글자 검색 유지':dpi+'dpi 이미지 · 검색할 글자 없음'};
   }
   async function apply(bytes,format,options){
     if(format==='flatten')return flatten(bytes,options);
     if(format==='image')return image(bytes,options);
     return {bytes,detail:''};
   }
-  root.PDFSaveFormat={formats,valid,remembered,remember,apply};
+  root.PDFSaveFormat={formats,valid,remembered,remember,imageText,rememberImageText,apply};
 })(globalThis);
 </script>
 <script id="save-ui">
@@ -18497,7 +18504,7 @@ async function prepareBasicSave(state){
     if(state.format!=='normal'){
       if(!active())return;
       $('basicSaveStatus').textContent=PDFSaveFormat.formats[state.format].status;$('basicSaveDetail').textContent='';await idle();
-      const shaped=await PDFSaveFormat.apply(bytes,state.format,{signal:state.controller.signal,onProgress:(done,total)=>{if(active()&&state.format==='image')$('basicSaveDetail').textContent=done+' / '+total+'페이지 변환';}});
+      const shaped=await PDFSaveFormat.apply(bytes,state.format,{signal:state.controller.signal,keepText:state.imageText,onProgress:(done,total)=>{if(active()&&state.format==='image')$('basicSaveDetail').textContent=done+' / '+total+'페이지 변환';}});
       bytes=shaped.bytes;state.formatDetail=shaped.detail;
     }
     }
@@ -18526,7 +18533,7 @@ async function openBasicSaveDialog({scope='all',format}={}){
   const mode=proMode,chosen=new Set(selected().map(p=>p.uid));
   let options;try{if(mode==='pro')options=readProOptions();}catch(e){toast(e.message,true);return;}
   const list=pages.map(p=>({...p,annots:structuredClone(p.annots||[])}));
-  basicSaveState={allPages:list,chosen,mode,options,format:basicSaveFormat(format,mode),fingerprint:proFingerprint(),controller:new AbortController()};
+  basicSaveState={allPages:list,chosen,mode,options,format:basicSaveFormat(format,mode),imageText:globalThis.PDFSaveFormat?.imageText()??true,fingerprint:proFingerprint(),controller:new AbortController()};
   $('basicSaveFormat').hidden=mode==='pro';
   $('basicSaveFilename').value=documentFilename??suggestedPdfFilename();
   $('basicSaveAllCount').textContent=list.length+'쪽';$('basicSaveSelectedCount').textContent=chosen.size+'쪽';
@@ -18542,16 +18549,17 @@ function savePageRange(indices){
   return ranges.join(', ');
 }
 function changeBasicSaveScope(scope){return changeBasicSave({scope});}
-function changeBasicSave({scope,format}={}){
+function changeBasicSave({scope,format,imageText}={}){
   const previous=basicSaveState;if(!previous)return;
   previous.controller.abort();
   const {allPages,chosen,mode,options,fingerprint}=previous;
-  scope??=previous.scope??'all';format=format===undefined?previous.format:basicSaveFormat(format,mode);
+  scope??=previous.scope??'all';format=format===undefined?previous.format:basicSaveFormat(format,mode);imageText??=previous.imageText;
   const pageIndices=allPages.flatMap((p,i)=>scope==='all'||chosen.has(p.uid)?[i]:[]);
-  const state={allPages,chosen,mode,options,format,fingerprint,scope,pageIndices,pages:pageIndices.map(i=>allPages[i]),controller:new AbortController(),phase:'preparing',bytes:null,pending:null};basicSaveState=state;
+  const state={allPages,chosen,mode,options,format,imageText,fingerprint,scope,pageIndices,pages:pageIndices.map(i=>allPages[i]),controller:new AbortController(),phase:'preparing',bytes:null,pending:null};basicSaveState=state;
   $('basicSaveAll').checked=scope==='all';$('basicSaveSelected').checked=scope==='selected';
   for(const [id,value] of [['basicSaveFormatNormal','normal'],['basicSaveFormatFlatten','flatten'],['basicSaveFormatImage','image']])$(id).checked=format===value;
-  $('basicSaveSummary').textContent=(scope==='all'?'전체 ':'선택한 ')+state.pages.length+'페이지 저장'+(format!=='normal'?' · '+PDFSaveFormat.formats[format].label:'');
+  $('basicSaveImageText').checked=imageText;$('basicSaveImageTextRow').hidden=format!=='image';
+  $('basicSaveSummary').textContent=(scope==='all'?'전체 ':'선택한 ')+state.pages.length+'페이지 저장'+(format!=='normal'?' · '+PDFSaveFormat.formats[format].label+(format==='image'&&!imageText?'(글자 없음)':''):'');
   $('basicSavePages').textContent=pageIndices.length?savePageRange(pageIndices)+'쪽 · 현재 문서 순서대로 저장':'편집 화면에서 페이지를 먼저 선택해 주세요.';
   $('basicSaveError').textContent='';$('basicSaveStatus').textContent='PDF 준비 중…';$('basicSaveDetail').textContent=state.pages.length+'페이지';syncBasicSaveAction();
   // Finish cancellation before reusing PDF workers and font/redaction caches.
@@ -18560,6 +18568,7 @@ function changeBasicSave({scope,format}={}){
   return state.pending;
 }
 for(const id of ['basicSaveAll','basicSaveSelected'])$(id).addEventListener('change',e=>{if(e.target.checked)void changeBasicSaveScope(e.target.value);});
+$('basicSaveImageText').addEventListener('change',e=>{PDFSaveFormat.rememberImageText(e.target.checked);void changeBasicSave({imageText:e.target.checked});});
 for(const id of ['basicSaveFormatNormal','basicSaveFormatFlatten','basicSaveFormatImage'])$(id).addEventListener('change',e=>{if(!e.target.checked)return;PDFSaveFormat.remember(e.target.value);void changeBasicSave({format:e.target.value});});
 function closeBasicSaveDialog(){
   basicSaveState?.controller.abort();basicSaveState=null;$('basicSaveDialog').close();
@@ -18597,7 +18606,7 @@ syncDocumentFilename();
   const items=[
     ['normal','일반 PDF','편집한 내용을 그대로 저장'],
     ['flatten','주석·양식 합치기','다른 프로그램의 메모·입력 칸을 페이지에 고정'],
-    ['image','이미지로 고정','수정을 막고 글자 검색은 유지']
+    ['image','이미지로 고정','페이지를 이미지로 바꿔 수정을 막음']
   ];
   const menu=document.createElement('div');menu.id='saveFormatMenu';menu.className='page-context-menu save-format-menu';menu.hidden=true;
   menu.setAttribute('role','menu');menu.setAttribute('aria-label','저장 방식');

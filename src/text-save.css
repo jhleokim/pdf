@@ -36,6 +36,9 @@
 .pdf-save-format label:has(:checked){border-color:var(--accent);background:var(--accent-wash)}
 .pdf-save-format input{margin:0;accent-color:var(--accent);flex:none}
 .pdf-save-format label>span{display:flex;flex-direction:column;gap:2px;min-width:0}
+.pdf-save-format .pdf-save-suboption{margin:-2px 0 0 26px;min-height:40px;border-style:dashed;background:none}
+.pdf-save-format .pdf-save-suboption:has(:checked){border-color:var(--line);background:none}
+.pdf-save-format .pdf-save-suboption[hidden]{display:none}
 .pdf-save-format strong{font-size:12px;font-weight:600}.pdf-save-format small{font-size:11px;line-height:1.4;color:var(--ink-2)}
 /* Split save button: plain click saves, the arrow (or long press / right click) picks the format. */
 #btnSave,#mbSave{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
