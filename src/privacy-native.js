@@ -38,7 +38,7 @@
   })();
   try{await ready;}catch(e){if(token===generation)dispose();throw e;}
  }
- function run(bytes,masks,{signal,onProgress,operation='redact'}={}){
+ function run(bytes,masks,{signal,onProgress,operation='redact',options=null}={}){
   const job=async()=>{
    signal?.throwIfAborted();clearTimeout(idleTimer);
    let timer,abort,lastDone=0,progressTotal=null;
@@ -48,7 +48,8 @@
     pending={id:null,resolve:value=>finish(resolve,value),reject:error=>finish(reject,error)};
     const fail=error=>{dispose(error);finish(reject,error);};
     abort=()=>fail(signal?.reason||new DOMException('취소했습니다.','AbortError'));signal?.addEventListener('abort',abort,{once:true});
-    const arm=()=>{clearTimeout(timer);timer=setTimeout(()=>fail(Error(operation==='placements'?'이미지 배치 분석 응답이 멈췄습니다.':operation==='erase-text'?'글자 고치기 처리 응답이 멈췄습니다. 문서는 저장하지 않았습니다.':'개인정보 삭제 처리 응답이 멈췄습니다. 문서는 저장하지 않았습니다.')),operation==='placements'?30000:120000);};
+    const stalled={placements:'이미지 배치 분석 응답이 멈췄습니다.','erase-text':'글자 고치기 처리 응답이 멈췄습니다. 문서는 저장하지 않았습니다.',flatten:'주석·양식 합치기 응답이 멈췄습니다. 문서는 저장하지 않았습니다.',rasterize:'이미지 PDF 변환 응답이 멈췄습니다. 문서는 저장하지 않았습니다.'}[operation]||'개인정보 삭제 처리 응답이 멈췄습니다. 문서는 저장하지 않았습니다.';
+    const arm=()=>{clearTimeout(timer);timer=setTimeout(()=>fail(Error(stalled)),operation==='placements'?30000:120000);};
     // Large documents may take several minutes. Bound a stalled page or engine
     // startup, rather than killing a healthy job at a fixed document deadline.
     arm();
@@ -58,11 +59,12 @@
       if(!Number.isInteger(done)||!Number.isInteger(total)||total<1||done<=lastDone||done>total||progressTotal!==null&&total!==progressTotal)return;
       progressTotal=total;lastDone=done;arm();onProgress?.(done,total);
      }};
-     worker.postMessage({id:pending.id,bytes,masks,operation},[bytes.buffer]);
+     worker.postMessage({id:pending.id,bytes,masks,operation,options},[bytes.buffer]);
     },error=>finish(reject,error)).catch(error=>finish(reject,error));
    });}finally{clearTimeout(timer);signal?.removeEventListener('abort',abort);pending=null;idleTimer=setTimeout(dispose,30000);}
   };
   const result=queue.catch(()=>{}).then(job);queue=result.catch(()=>{});return result;
  }
- root.PDFPrivacyNative={run,dispose,placements:(bytes,options)=>run(bytes,null,{...options,operation:'placements'}),eraseText:(bytes,rects,options)=>run(bytes,rects,{...options,operation:'erase-text'})};addEventListener('pagehide',()=>dispose());
+ root.PDFPrivacyNative={run,dispose,placements:(bytes,options)=>run(bytes,null,{...options,operation:'placements'}),eraseText:(bytes,rects,options)=>run(bytes,rects,{...options,operation:'erase-text'}),
+  flatten:(bytes,options)=>run(bytes,null,{...options,operation:'flatten'}),rasterize:(bytes,options)=>run(bytes,null,{...options,operation:'rasterize'})};addEventListener('pagehide',()=>dispose());
 })(globalThis);

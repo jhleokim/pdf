@@ -270,7 +270,7 @@ function syncCounts(){
   measureActionBar();
 
   ['btnRotL','btnRotR','btnDel','mbRotL','mbRotR','mbDel'].forEach(id => $(id).disabled = n === 0);
-  ['btnAll','btnSave','btnReset','mbSave','btnPrint','mbPrint'].forEach(id => $(id).disabled = !any);
+  ['btnAll','btnSave','btnSaveMore','btnReset','mbSave','btnPrint','mbPrint'].forEach(id => $(id).disabled = !any);
   const all = any && n === pages.length;
   $('btnAll').lastChild.textContent = all ? '전체 해제' : '전체 선택';
   $('mbAll').textContent = all ? '전체 해제' : '전체';

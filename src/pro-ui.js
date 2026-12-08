@@ -72,7 +72,7 @@ function displayProMode(mode){
   $('modePro').setAttribute('aria-pressed',String(mode==='pro'));
   $('proPanel').hidden=mode!=='pro'; $('proMobileSwitch').hidden=mode!=='pro';
   $('btnSave').querySelector('span').textContent=mode==='pro'?'Pro 결과 만들기':'PDF로 저장';
-  $('btnSave').title=mode==='pro'?'현재 Pro 설정으로 결과를 만듭니다':'Basic 편집본을 저장합니다';
+  $('btnSave').title=mode==='pro'?'현재 Pro 설정으로 결과를 만듭니다':'Basic 편집본을 저장합니다 · 길게 누르거나 우클릭하면 저장 방식을 고릅니다';
   setProView('workspace');
   // Only a UI preference is stored. Documents and result bytes stay in memory.
   try{localStorage.setItem('pdfed-mode',mode);}catch(_){}

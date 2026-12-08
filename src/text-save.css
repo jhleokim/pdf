@@ -29,3 +29,25 @@
  .pdf-filename input{font-size:16px;height:44px}.pdf-save-dialog{width:calc(100vw - 24px);max-height:calc(100dvh - 24px)}
 }
 @media(prefers-reduced-motion:reduce){.pdf-save-dialog[open],.pdf-save-result::after{animation:none!important}.pdf-save-result[data-phase=preparing]::after{width:100%;opacity:.35}}
+.pdf-save-format{display:grid;gap:6px;border:0;padding:0;margin:0 0 17px;min-width:0}
+.pdf-save-format[hidden]{display:none}
+.pdf-save-format legend{padding:0;margin-bottom:8px;font-size:12px;font-weight:600;color:var(--ink-2)}
+.pdf-save-format label{display:flex;align-items:center;gap:9px;min-height:44px;padding:7px 10px;border:1px solid var(--line);border-radius:5px;cursor:pointer;min-width:0}
+.pdf-save-format label:has(:checked){border-color:var(--accent);background:var(--accent-wash)}
+.pdf-save-format input{margin:0;accent-color:var(--accent);flex:none}
+.pdf-save-format label>span{display:flex;flex-direction:column;gap:2px;min-width:0}
+.pdf-save-format strong{font-size:12px;font-weight:600}.pdf-save-format small{font-size:11px;line-height:1.4;color:var(--ink-2)}
+/* Split save button: plain click saves, the arrow (or long press / right click) picks the format. */
+#btnSave,#mbSave{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+.tools #btnSave+#btnSaveMore{width:26px;min-width:26px;padding:0;margin-left:-4px;border-top-left-radius:0;border-bottom-left-radius:0;border-left:1px solid rgba(255,255,255,.38)}
+.tools #btnSave:has(+#btnSaveMore){border-top-right-radius:0;border-bottom-right-radius:0}
+#btnSaveMore .ic{width:15px;height:15px;transform:rotate(180deg)}
+body[data-mode=pro] #btnSaveMore{display:none}
+body[data-mode=pro] .tools #btnSave{border-radius:var(--r-md)}
+.save-format-menu{width:272px}
+.save-format-menu button{align-items:flex-start}
+.save-format-menu button .ic{margin-top:1px;visibility:hidden;color:var(--accent-ink)}
+.save-format-menu button[aria-checked=true] .ic{visibility:visible}
+.save-format-text{display:flex;flex-direction:column;gap:2px;min-width:0}
+.save-format-text small{font-size:11px;line-height:1.4;color:var(--ink-3)}
+.save-format-menu button:focus .save-format-text small{color:inherit;opacity:.8}
