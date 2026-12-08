@@ -1,5 +1,10 @@
 /* Prepare once; the user's download click stays synchronous on mobile browsers. */
 let basicSaveState=null,documentFilename=null,savePreparation=Promise.resolve();
+// Pro output has its own pipeline; the save formats apply to Basic exports.
+function basicSaveFormat(format,mode){
+  const formats=globalThis.PDFSaveFormat;if(mode==='pro'||!formats)return 'normal';
+  return formats.valid(format)?format:formats.remembered();
+}
 function pdfFilename(value){
   let name=String(value).trim().replace(/\.pdf$/i,'').replace(/[<>:"/\\|?*\x00-\x1f]/g,'_').replace(/[. ]+$/g,'').slice(0,100);
   if(/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name))name='_'+name;
@@ -44,10 +49,16 @@ async function prepareBasicSave(state){
     $('basicSaveStatus').textContent='글꼴과 편집 내용을 저장하는 중…';await idle();
     out=await finalizePrivateExport(out,state.pages,{signal:state.controller.signal,onProgress:(n,total)=>{if(active())$('basicSaveDetail').textContent='개인정보 영구 삭제 '+n+' / '+total+'페이지';}});
     bytes=await out.save({useObjectStreams:true,updateFieldAppearances:false});
+    if(state.format!=='normal'){
+      if(!active())return;
+      $('basicSaveStatus').textContent=PDFSaveFormat.formats[state.format].status;$('basicSaveDetail').textContent='';await idle();
+      const shaped=await PDFSaveFormat.apply(bytes,state.format,{signal:state.controller.signal,onProgress:(done,total)=>{if(active()&&state.format==='image')$('basicSaveDetail').textContent=done+' / '+total+'페이지 변환';}});
+      bytes=shaped.bytes;state.formatDetail=shaped.detail;
+    }
     }
     if(!active())return;
     state.bytes=bytes;state.phase='ready';
-    $('basicSaveStatus').textContent='다운로드할 준비가 됐습니다';$('basicSaveDetail').textContent=state.pages.length+'페이지 · '+formatBytes(bytes.length);
+    $('basicSaveStatus').textContent='다운로드할 준비가 됐습니다';$('basicSaveDetail').textContent=state.pages.length+'페이지 · '+formatBytes(bytes.length)+(state.formatDetail?' · '+state.formatDetail:'');
   }catch(e){
     if(!active()||e.name==='AbortError')return;
     state.phase='error';$('basicSaveStatus').textContent='PDF를 준비하지 못했습니다';
@@ -56,7 +67,7 @@ async function prepareBasicSave(state){
     console.error(e);
   }finally{if(active())syncBasicSaveAction();}
 }
-async function openBasicSaveDialog({scope='all'}={}){
+async function openBasicSaveDialog({scope='all',format}={}){
   const dialog=$('basicSaveDialog');if(dialog.open)return basicSaveState?.pending;
   if(!pages.length||document.body.classList.contains('is-busy'))return;
   if(typeof textUpdate!=='undefined'){
@@ -70,7 +81,8 @@ async function openBasicSaveDialog({scope='all'}={}){
   const mode=proMode,chosen=new Set(selected().map(p=>p.uid));
   let options;try{if(mode==='pro')options=readProOptions();}catch(e){toast(e.message,true);return;}
   const list=pages.map(p=>({...p,annots:structuredClone(p.annots||[])}));
-  basicSaveState={allPages:list,chosen,mode,options,fingerprint:proFingerprint(),controller:new AbortController()};
+  basicSaveState={allPages:list,chosen,mode,options,format:basicSaveFormat(format,mode),fingerprint:proFingerprint(),controller:new AbortController()};
+  $('basicSaveFormat').hidden=mode==='pro';
   $('basicSaveFilename').value=documentFilename??suggestedPdfFilename();
   $('basicSaveAllCount').textContent=list.length+'쪽';$('basicSaveSelectedCount').textContent=chosen.size+'쪽';
   $('basicSaveSelected').disabled=!chosen.size;
@@ -84,14 +96,17 @@ function savePageRange(indices){
   if(start!==undefined)ranges.push(start===end?String(start):start+'–'+end);
   return ranges.join(', ');
 }
-function changeBasicSaveScope(scope){
+function changeBasicSaveScope(scope){return changeBasicSave({scope});}
+function changeBasicSave({scope,format}={}){
   const previous=basicSaveState;if(!previous)return;
   previous.controller.abort();
   const {allPages,chosen,mode,options,fingerprint}=previous;
+  scope??=previous.scope??'all';format=format===undefined?previous.format:basicSaveFormat(format,mode);
   const pageIndices=allPages.flatMap((p,i)=>scope==='all'||chosen.has(p.uid)?[i]:[]);
-  const state={allPages,chosen,mode,options,fingerprint,scope,pageIndices,pages:pageIndices.map(i=>allPages[i]),controller:new AbortController(),phase:'preparing',bytes:null,pending:null};basicSaveState=state;
+  const state={allPages,chosen,mode,options,format,fingerprint,scope,pageIndices,pages:pageIndices.map(i=>allPages[i]),controller:new AbortController(),phase:'preparing',bytes:null,pending:null};basicSaveState=state;
   $('basicSaveAll').checked=scope==='all';$('basicSaveSelected').checked=scope==='selected';
-  $('basicSaveSummary').textContent=(scope==='all'?'전체 ':'선택한 ')+state.pages.length+'페이지 저장';
+  for(const [id,value] of [['basicSaveFormatNormal','normal'],['basicSaveFormatFlatten','flatten'],['basicSaveFormatImage','image']])$(id).checked=format===value;
+  $('basicSaveSummary').textContent=(scope==='all'?'전체 ':'선택한 ')+state.pages.length+'페이지 저장'+(format!=='normal'?' · '+PDFSaveFormat.formats[format].label:'');
   $('basicSavePages').textContent=pageIndices.length?savePageRange(pageIndices)+'쪽 · 현재 문서 순서대로 저장':'편집 화면에서 페이지를 먼저 선택해 주세요.';
   $('basicSaveError').textContent='';$('basicSaveStatus').textContent='PDF 준비 중…';$('basicSaveDetail').textContent=state.pages.length+'페이지';syncBasicSaveAction();
   // Finish cancellation before reusing PDF workers and font/redaction caches.
@@ -100,6 +115,7 @@ function changeBasicSaveScope(scope){
   return state.pending;
 }
 for(const id of ['basicSaveAll','basicSaveSelected'])$(id).addEventListener('change',e=>{if(e.target.checked)void changeBasicSaveScope(e.target.value);});
+for(const id of ['basicSaveFormatNormal','basicSaveFormatFlatten','basicSaveFormatImage'])$(id).addEventListener('change',e=>{if(!e.target.checked)return;PDFSaveFormat.remember(e.target.value);void changeBasicSave({format:e.target.value});});
 function closeBasicSaveDialog(){
   basicSaveState?.controller.abort();basicSaveState=null;$('basicSaveDialog').close();
   if(proMode==='pro')scheduleLivePreview();

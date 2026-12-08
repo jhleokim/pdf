@@ -56,6 +56,7 @@ block('full-preview-styles',`<style>\n${read('src/full-preview.css')}\n</style>`
 if(!html.includes('<!-- full-preview:start -->'))html=html.replace(/<div id="modal">[\s\S]*?<\/canvas><\/div><\/div>/,'<!-- full-preview:start -->\n'+read('src/full-preview.html')+'\n<!-- full-preview:end -->');
 block('full-preview',read('src/full-preview.html'),'</body>');
 block('print-button','<button class="btn icon" id="btnPrint" title="인쇄 (Ctrl+P)" aria-label="현재 문서 인쇄" disabled><svg class="ic" aria-hidden="true"><use href="#i-printer"/></svg></button>','<button class="btn primary" id="btnSave"');
+block('save-more-button','<button class="btn primary icon save-more" id="btnSaveMore" title="저장 방식 선택" aria-label="저장 방식 선택" disabled><svg class="ic" aria-hidden="true"><use href="#i-chev-up"/></svg></button>','</div>\n  </div>\n</header>');
 block('mobile-print-button','<button class="ab-btn" id="mbPrint" title="인쇄" aria-label="현재 문서 인쇄" disabled><svg class="ic" aria-hidden="true"><use href="#i-printer"/></svg></button>','<button class="ab-btn solid" id="mbSave"');
 for(const [file,expected] of Object.entries(markupManifest.files)){
  const data=readFileSync(resolve(root,'vendor/markup',file));if(data.length!==expected.bytes||createHash('sha256').update(data).digest('hex')!==expected.sha256)throw new Error('Markup asset integrity mismatch: '+file);
@@ -88,7 +89,7 @@ block('ppocr-v5-licenses','<details hidden><summary>PP-OCRv5 licenses</summary><
 if(!standalone)html=html.replace('네트워크 0건','기기에서 인식');
 if(!html.includes('<!-- work-progress-ui:start -->'))html=html.replace(/<div id="busy"[^>]*><div class="box">[\s\S]*?<\/div><\/div>/,'');
 block('work-progress-ui','<div id="busy" role="status" aria-live="polite"><div class="box"><span class="spin"></span><span id="busyText">처리 중…</span><button class="btn" id="busyCancel" hidden>취소</button><div class="busy-metrics" id="busyMetrics" aria-live="off"><div class="busy-stat"><strong id="busyPercent">전체 작업 0%</strong><span id="busyElapsed">0분 00초 경과</span></div><progress id="busyProgress" max="100" value="0" aria-label="작업 진행률"></progress><div id="busyRemaining">남은 시간 계산 중</div></div></div></div>','</body>');
-block('markup-runtime',['markup-arrow.js','markup-assets.js','markup-text.js','markup-editor.js','text-editor-ui.js','line-edit.js','line-edit-ui.js','markup-highlight.js','save-ui.js','edit-history.js','privacy-ui.js','compression-diagnosis.js','print-ui.js','page-navigation.js','page-context-menu.js','processing-status.js','ui-help.js'].map(f=>`<script id="${f.replace('.js','')}">\n${read('src/'+f)}\n</script>`).join('\n'),'</body>');
+block('markup-runtime',['markup-arrow.js','markup-assets.js','markup-text.js','markup-editor.js','text-editor-ui.js','line-edit.js','line-edit-ui.js','markup-highlight.js','save-format.js','save-ui.js','save-menu.js','edit-history.js','privacy-ui.js','compression-diagnosis.js','print-ui.js','page-navigation.js','page-context-menu.js','processing-status.js','ui-help.js'].map(f=>`<script id="${f.replace('.js','')}">\n${read('src/'+f)}\n</script>`).join('\n'),'</body>');
 block('planning-ux-styles','<style>\n'+read('src/planning-ux.css')+'\n</style>','</head>');
 block('page-context-styles','<style>\n'+read('src/page-context-menu.css')+'\n</style>','</head>');
 html = html.replace('<title>PDF 페이지 편집기</title>', '<title>PDF Studio — Basic &amp; Pro</title>')

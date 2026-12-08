@@ -53,3 +53,11 @@ test('a queued cancellation never starts a second worker operation',async()=>{
  const h=harness(),first=h.run();await flush();const w=h.workers[0],controller=new AbortController(),second=h.run({signal:controller.signal}),rejected=assert.rejects(second,{name:'AbortError'});
  controller.abort();w.emit({id:h.job(w).id,result:{ok:true}});await first;await rejected;assert.equal(w.messages.filter(m=>m.id).length,1);
 });
+test('save-format jobs send their operation and options, and name the stalled step',async()=>{
+ const h=harness(),flat=h.api.flatten(new Uint8Array([1]));await flush();const w=h.workers[0],first=h.job(w);
+ assert.equal(first.operation,'flatten');assert.equal(first.masks,null);w.emit({id:first.id,result:{bytes:new Uint8Array([3]),annotations:2,fields:1}});
+ assert.equal((await flat).annotations,2);
+ const raster=h.api.rasterize(new Uint8Array([1]),{options:{dpi:150}}),rejected=assert.rejects(raster,/이미지 PDF 변환 응답이 멈췄습니다/);await flush();
+ const second=w.messages.filter(m=>m.id).at(-1);assert.equal(second.operation,'rasterize');assert.equal(second.options.dpi,150);
+ await h.advance(121000);await rejected;
+});

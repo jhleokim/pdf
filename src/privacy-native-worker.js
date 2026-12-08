@@ -163,11 +163,88 @@ export async function eraseText(data,progress=()=>{}){
   }finally{doc.destroy();M.emptyStore();}
 }
 
+// Save as "flattened" PDF: comments and form fields from other programs become
+// ordinary page drawing commands. Text, images and links stay native.
+function openForSave(bytes){
+  const doc=M.Document.openDocument(bytes,'application/pdf');
+  if(!doc.isPDF()){doc.destroy();throw Error('PDF 문서가 아닙니다.');}
+  doc.disableJS();return doc;
+}
+export async function flatten(data,progress=()=>{}){
+  const doc=openForSave(data.bytes);
+  try{
+    const total=doc.countPages();let annotations=0,fields=0;
+    for(let i=0;i<total;i++){
+      const page=doc.loadPage(i);
+      try{
+        for(const a of page.getAnnotations()){if(a.getType()!=='Popup')annotations++;a.destroy?.();}
+        for(const w of page.getWidgets()){fields++;w.destroy?.();}
+      }finally{page.destroy();}
+    }
+    doc.bake(true,true);progress(1,1);
+    const out=doc.saveToBuffer('garbage=3,compress=yes');
+    try{return {bytes:out.asUint8Array().slice(),annotations,fields};}finally{out.destroy();}
+  }finally{doc.destroy();M.emptyStore();}
+}
+
+// Save as image PDF: every page becomes one JPEG. The page's existing text
+// (including invisible OCR text) is returned with its geometry so the caller
+// can lay it back as invisible text; the result stays searchable.
+const RASTER_MAX_PIXELS=24000000;
+function wordGeometry(word,dir,x0,y0,w,h){
+  const [ox,oy]=word.origin,points=word.quads.flatMap(q=>[[q[0],q[1]],[q[2],q[3]],[q[4],q[5]],[q[6],q[7]]]);
+  const length=Math.max(...points.map(([x,y])=>(x-ox)*dir[0]+(y-oy)*dir[1]));
+  const xs=points.map(p=>p[0]),ys=points.map(p=>p[1]);
+  const box=[(Math.min(...xs)-x0)/w,(Math.min(...ys)-y0)/h,(Math.max(...xs)-x0)/w,(Math.max(...ys)-y0)/h];
+  if(!(length>0)||!(word.size>0)||!box.every(Number.isFinite)||box[2]<=box[0]||box[3]<=box[1])return null;
+  // Display space has y pointing down, so "up" is the advance turned -90°.
+  return {text:word.text,box,separator:word.separator,
+    nativeBasis:[(ox-x0)/w,(oy-y0)/h,dir[0]*length/w,dir[1]*length/h,dir[1]*word.size/w,-dir[0]*word.size/h]};
+}
+function pageWords(page,x0,y0,w,h){
+  const text=page.toStructuredText('preserve-whitespace'),words=[];let dir=[1,0],word=null;
+  const flush=separator=>{if(!word)return;word.separator=separator;const g=wordGeometry(word,dir,x0,y0,w,h);if(g)words.push(g);word=null;};
+  try{text.walk({
+    beginLine(bbox,wmode,d){const n=Math.hypot(d?.[0]||0,d?.[1]||0);dir=n>0?[d[0]/n,d[1]/n]:[1,0];word=null;},
+    endLine(){flush('\n');},
+    onChar(c,origin,font,size,quad){
+      c=String(c);
+      if(!c.trim()){flush(' ');return;}
+      if(!word)word={text:'',origin:[origin[0],origin[1]],size:0,quads:[]};
+      word.text+=c;word.size=Math.max(word.size,size||0);word.quads.push(quad);
+    }
+  });flush('\n');}finally{text.destroy();}
+  return words;
+}
+export async function rasterize(data,progress=()=>{}){
+  const doc=openForSave(data.bytes);
+  try{
+    const dpi=Math.min(400,Math.max(72,Number(data.options?.dpi)||200)),quality=Math.min(95,Math.max(40,Number(data.options?.quality)||82));
+    // Comments and filled fields become page content first, so their text
+    // is searchable in the result as well as visible in the image.
+    doc.bake(true,true);
+    const total=doc.countPages(),pages=[];
+    for(let i=0;i<total;i++){
+      const page=doc.loadPage(i);let pix;
+      try{
+        const [x0,y0,x1,y1]=page.getBounds(),w=x1-x0,h=y1-y0;
+        if(!(w>0&&h>0))throw Error((i+1)+'쪽의 크기를 읽지 못했습니다.');
+        // Very large sheets are capped so one page cannot exhaust browser memory.
+        const scale=Math.min(dpi/72,Math.sqrt(RASTER_MAX_PIXELS/(w*h)));
+        pix=page.toPixmap([scale,0,0,scale,0,0],M.ColorSpace.DeviceRGB,false,true);
+        pages.push({width:w,height:h,jpeg:pix.asJPEG(quality,false).slice(),words:pageWords(page,x0,y0,w,h)});
+      }finally{pix?.destroy();page.destroy();}
+      progress(i+1,total);await new Promise(r=>setTimeout(r,0));
+    }
+    return {pages};
+  }finally{doc.destroy();M.emptyStore();}
+}
+
 if(typeof WorkerGlobalScope!=='undefined'){
   self.onmessage=async({data})=>{
     try{const progress=(done,total)=>postMessage({id:data.id,done,total});
-      const result=data.operation==='placements'?await imagePlacements(data.bytes,progress):data.operation==='erase-text'?await eraseText(data,progress):await process(data,progress);
-      postMessage({id:data.id,result},result.bytes?[result.bytes.buffer]:[]);}
+      const op=data.operation,result=op==='placements'?await imagePlacements(data.bytes,progress):op==='erase-text'?await eraseText(data,progress):op==='flatten'?await flatten(data,progress):op==='rasterize'?await rasterize(data,progress):await process(data,progress);
+      postMessage({id:data.id,result},result.bytes?[result.bytes.buffer]:result.pages?result.pages.map(p=>p.jpeg.buffer):[]);}
     catch(e){postMessage({id:data.id,error:e.message||String(e)});}
   };
   postMessage({ready:true});
