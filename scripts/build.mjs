@@ -3,6 +3,8 @@ import { fileURLToPath } from 'node:url';
 import { resolve, dirname } from 'node:path';
 import { createHash } from 'node:crypto';
 import {buildPrivacyAssets,privacyHTML} from './build-privacy.mjs';
+import {loadCatalog,translate} from './i18n.mjs';
+import {globalSource,globalRuntime,domesticOnlyFonts,domesticOnlyLicenses} from './global-edition.mjs';
 await buildPrivacyAssets();
 import { buildPPOCRV5Assets, getPPOCRV5Bootstrap, getPPOCRV5Licenses } from './build-ppocr-v5.mjs';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -17,8 +19,20 @@ export const tesseractWebAssets=Object.fromEntries(Object.entries(tesseractFiles
 const markupManifest=JSON.parse(read('vendor/markup/manifest.json'));
 const markupFiles={'markup-fontkit':'fontkit.umd.min.js','markup-font-gothic':'NanumGothic.ttf.zlib','markup-font-myeongjo':'NanumMyeongjo.ttf.zlib','markup-font-hana-regular':'Hana2-Regular.ttf.zlib','markup-font-hana-bold':'Hana2-Bold.ttf.zlib'};
 export const markupWebAssets=Object.fromEntries(Object.entries(markupFiles).map(([id,file])=>[id,{...markupManifest.files[file],file,url:'/markup/'+markupManifest.files[file].sha256+'-'+file}]));
-export function buildHTML({standalone=false}={}){
+// The global build leaves out fonts that are licensed for the domestic edition only.
+export const markupWebAssetsFor=target=>target==='global'?Object.fromEntries(Object.entries(markupWebAssets).filter(([id])=>!domesticOnlyFonts.has(id))):markupWebAssets;
+// The version button names the release; `{version}` keeps one catalog entry across releases.
+export const versionKey=(key,version)=>key.split(version).join('{version}');
+/** target 'kr' is the domestic edition, 'global' the international one. A locale
+ * other than 'ko' replaces every screen message from src/locales/<locale>.json
+ * and fails when one is missing. */
+export function buildHTML({standalone=false,target='kr',locale=target==='global'?'en':'ko',privacyAssets,paddleDirectory=resolve(root,'.deploy/ocr/ppocr-v5')}={}){
+if(target!=='kr'&&target!=='global')throw new Error('Unknown build target: '+target);
+// Shadows the module-level reader: the global edition reads its sources through global-edition.mjs.
+const readSource=read;
+return (read=>{
 let html = read('index.html');
+if(target==='global')html=html.replace('<html lang="ko"','<html lang="'+locale+'"');
 html=html.replace(/<!-- paddle-bootstrap:start -->[\s\S]*?<!-- paddle-bootstrap:end -->\s*/,'');
 function block(name, content, before) {
   const start = `<!-- ${name}:start -->`, end = `<!-- ${name}:end -->`;
@@ -46,7 +60,7 @@ block('pro-styles', `<style>\n${read('src/pro-styles.css')}\n${read('src/pro-ext
 const toolbarStart=html.indexOf('<div class="anno-bar" id="annoBar"'),toolbarEnd=html.indexOf('<div class="pv-body"',toolbarStart);
 if(toolbarStart<0||toolbarEnd<0)throw new Error('Missing markup toolbar');
 html=html.slice(0,toolbarStart)+read('src/markup-toolbar.html')+'\n'+html.slice(toolbarEnd);
-block('privacy-assets',privacyHTML(standalone),'</body>');
+block('privacy-assets',privacyHTML(standalone,privacyAssets),'</body>');
 block('app-license',read('src/app-license.html'),'</body>');
 block('markup-icons',read('src/markup-icons.html'),'</body>');
 block('text-editor',read('src/text-editor.html'),'</body>');
@@ -61,8 +75,9 @@ block('mobile-print-button','<button class="ab-btn" id="mbPrint" title="인쇄" 
 for(const [file,expected] of Object.entries(markupManifest.files)){
  const data=readFileSync(resolve(root,'vendor/markup',file));if(data.length!==expected.bytes||createHash('sha256').update(data).digest('hex')!==expected.sha256)throw new Error('Markup asset integrity mismatch: '+file);
 }
-block('markup-assets',(!standalone?`<script>globalThis.PDFMarkupManifest=${JSON.stringify(markupWebAssets)};</script>\n`:'')+Object.entries({...standalone?markupFiles:{},'ocr-search-font':'GlyphLessFont.ttf'}).map(([id,file])=>`<script type="application/octet-stream" id="${id}">${readFileSync(resolve(root,'vendor/markup',file)).toString('base64')}</script>`).join('\n'),'</body>');
-block('markup-licenses','<details hidden><summary>Markup font licenses</summary><pre>'+['LICENSE-fontkit','NanumGothic-OFL.txt','NanumMyeongjo-OFL.txt','Hana2-LICENSE.txt','LICENSE-GlyphLessFont'].map(f=>read('vendor/markup/'+f).replace(/&/g,'&amp;').replace(/</g,'&lt;')).join('\n')+'</pre></details>','</body>');
+const targetFonts=markupWebAssetsFor(target);
+block('markup-assets',(!standalone?`<script>globalThis.PDFMarkupManifest=${JSON.stringify(targetFonts)};</script>\n`:'')+Object.entries({...standalone?Object.fromEntries(Object.entries(markupFiles).filter(([id])=>id in targetFonts)):{},'ocr-search-font':'GlyphLessFont.ttf'}).map(([id,file])=>`<script type="application/octet-stream" id="${id}">${readFileSync(resolve(root,'vendor/markup',file)).toString('base64')}</script>`).join('\n'),'</body>');
+block('markup-licenses','<details hidden><summary>Markup font licenses</summary><pre>'+['LICENSE-fontkit','NanumGothic-OFL.txt','NanumMyeongjo-OFL.txt','Hana2-LICENSE.txt','LICENSE-GlyphLessFont'].filter(f=>target!=='global'||!domesticOnlyLicenses.has(f)).map(f=>read('vendor/markup/'+f).replace(/&/g,'&amp;').replace(/</g,'&lt;')).join('\n')+'</pre></details>','</body>');
 html=html.replace(/<!-- markup-runtime:start -->[\s\S]*?<!-- markup-runtime:end -->\s*/,'');
 block('mode-switch', '<div class="mode-switch" role="group" aria-label="작업 모드"><button id="modeBasic" aria-pressed="true">Basic</button><button id="modePro" aria-pressed="false">Pro</button></div><div class="pro-mobile-switch" id="proMobileSwitch" role="group" aria-label="Pro 작업 화면" hidden><button id="proPages">페이지</button><button id="proWorkspace">미리보기 크게</button><button id="proSettings">설정과 함께</button></div>', '<div class="tools">');
 const panel=read('src/pro-panel.html');
@@ -82,9 +97,9 @@ if(standalone)block('ocr-assets',Object.entries(assets).map(([id,file])=>`<scrip
 else html=html.replace(/<!-- ocr-assets:start -->[\s\S]*?<!-- ocr-assets:end -->\s*/,'');
 block('ocr-licenses','<details hidden><summary>OCR licenses</summary><pre>'+['LICENSE-tesseract.js','LICENSE-tesseract.js-core','tesseract.min.js.LICENSE.txt','worker.min.js.LICENSE.txt','NOTICE.txt'].map(f=>read('vendor/ocr/'+f).replace(/&/g,'&amp;').replace(/</g,'&lt;')).join('\n')+'</pre></details>','</body>');
 html=html.replace(/<!-- pro-runtime:start -->[\s\S]*?<!-- pro-runtime:end -->\s*/, '');
-block('pro-runtime', ['work-progress.js','thumbnail-cache.js','document-integrity.js','privacy-native.js','privacy-export.js','ocr-page-policy.js','pro-tesseract-assets.js','compression-plan.js','pro-engine.js', 'pro-document.js', 'pro-review-stamp.js', 'pro-stamp.js', 'pro-ocr.js', 'pro-gemini.js','pro-vision-result.js','pro-vision.js', 'pro-deskew.js', 'pro-pipeline.js', 'pro-result.js', 'pro-text-verification.js', 'pro-live-preview.js', 'pro-rail.js', 'pro-ui.js','ocr-tables.js','ocr-table-edit.js','ocr-table-analysis.js','ocr-correction-lines.js','ocr-correction.js','pro-tools-ui.js','pro-review-stamp-ui.js','pro-deskew-ui.js','pro-vision-ui.js'].filter(f=>!standalone||!f.startsWith('pro-gemini')&&!f.startsWith('pro-vision')&&f!=='pro-tesseract-assets.js').map(f => `<script id="${f.replace('.js','')}">\n${read('src/' + f)}\n</script>`).join('\n'), '</body>');
-const paddleInfo=JSON.parse(read('.deploy/ocr/ppocr-v5/manifest.json'));
-block('paddle-bootstrap',`<script id="paddle-bootstrap">globalThis.PDFOCRAssetInfo=${JSON.stringify({modelBytes:paddleInfo.modelBytes,totalBytes:paddleInfo.totalBytes})};${standalone?'':`globalThis.PDFTesseractManifest=${JSON.stringify(tesseractWebAssets)};`}\n${getPPOCRV5Bootstrap({standalone})}</script>`,'<!-- pro-runtime:start -->');
+block('pro-runtime', ['work-progress.js','thumbnail-cache.js','document-integrity.js','privacy-native.js','privacy-export.js','ocr-page-policy.js','pro-tesseract-assets.js','compression-plan.js','pro-engine.js', 'pro-document.js', 'pro-review-stamp.js', 'pro-stamp.js', 'pro-ocr.js', 'pro-gemini.js','pro-vision-result.js','pro-vision.js', 'pro-deskew.js', 'pro-pipeline.js', 'pro-result.js', 'pro-text-verification.js', 'pro-live-preview.js', 'pro-rail.js', 'pro-ui.js','ocr-tables.js','ocr-table-edit.js','ocr-table-analysis.js','ocr-correction-lines.js','ocr-correction.js','pro-tools-ui.js','pro-review-stamp-ui.js','pro-deskew-ui.js','pro-vision-ui.js'].filter(f=>!standalone||!f.startsWith('pro-gemini')&&!f.startsWith('pro-vision')&&f!=='pro-tesseract-assets.js').flatMap(f=>target==='global'?[f,...globalRuntime[f]||[]]:[f]).map(f => `<script id="${f.replace('.js','')}">\n${read('src/' + f)}\n</script>`).join('\n'), '</body>');
+const paddleInfo=JSON.parse(readFileSync(resolve(paddleDirectory,'manifest.json'),'utf8'));
+block('paddle-bootstrap',`<script id="paddle-bootstrap">globalThis.PDFOCRAssetInfo=${JSON.stringify({modelBytes:paddleInfo.modelBytes,totalBytes:paddleInfo.totalBytes})};${standalone?'':`globalThis.PDFTesseractManifest=${JSON.stringify(tesseractWebAssets)};`}\n${getPPOCRV5Bootstrap({standalone,outputDirectory:paddleDirectory})}</script>`,'<!-- pro-runtime:start -->');
 block('ppocr-v5-licenses','<details hidden><summary>PP-OCRv5 licenses</summary><pre>'+getPPOCRV5Licenses().replace(/&/g,'&amp;').replace(/</g,'&lt;')+'</pre></details>','</body>');
 if(!standalone)html=html.replace('네트워크 0건','기기에서 인식');
 if(!html.includes('<!-- work-progress-ui:start -->'))html=html.replace(/<div id="busy"[^>]*><div class="box">[\s\S]*?<\/div><\/div>/,'');
@@ -99,7 +114,13 @@ html = html.replace('<title>PDF 페이지 편집기</title>', '<title>PDF Studio
   .replace('<h2>여기에 파일을 놓으세요</h2>', '<h2>문서 작업, 가볍게 시작하세요</h2>')
   .replace('여러 개를 한 번에 올리면 하나의 문서로 합쳐서 편집합니다.<br>사진은 자동으로 페이지가 됩니다.', 'PDF나 사진을 이곳에 놓으세요.<br>합치고, 정리하고, 필요한 만큼 다듬을 수 있어요.')
   .replace('<div id="busy"><div class="box"><span class="spin"></span><span id="busyText">처리 중…</span></div></div>', '<div id="busy" role="status" aria-live="polite"><div class="box"><span class="spin"></span><span id="busyText">처리 중…</span><button class="btn" id="busyCancel" hidden>취소</button></div></div>');
-return html+'\n';
+if(locale==='ko')return html+'\n';
+const catalog=loadCatalog(locale),versioned=Object.fromEntries(Object.entries(catalog).filter(([key])=>key.includes('{version}')).map(([key,value])=>[key.split('{version}').join(version),value.split('{version}').join(version)]));
+const translated=translate(html,{...catalog,...versioned});
+if(translated.missing.length)throw new Error('Missing '+locale+' screen text for '+translated.missing.length+' message(s). Run "npm run i18n" and add them to src/locales/'+locale+'.json:\n'+translated.missing.slice(0,20).map(key=>'  '+JSON.stringify(versionKey(key,version))).join('\n'));
+if(translated.glued.length)throw new Error(translated.glued.length+' '+locale+' screen text(s) would run into the text next to them. Fix src/locales/'+locale+'.json:\n'+translated.glued.slice(0,20).map(text=>'  '+text).join('\n'));
+return translated.text+'\n';
+})(target==='global'?file=>globalSource(file,readSource(file)):readSource);
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
  await buildPPOCRV5Assets();

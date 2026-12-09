@@ -26,7 +26,9 @@ const licenses = {
   'ONNXRuntime-ThirdPartyNotices.txt': 'vendor/paddle/licenses/onnxruntime-1.29.0-ThirdPartyNotices.txt'
 };
 
-export async function buildPPOCRV5Assets({outputDirectory = defaultOutput} = {}) {
+// `translateSource(text)` rewrites the screen messages of our own runtime files for
+// another language. Without it the domestic assets and their hashes are unchanged.
+export async function buildPPOCRV5Assets({outputDirectory = defaultOutput, translateSource = text => text} = {}) {
   if (!existsSync(resolve(root, sources['opencv.js']))) throw Error('Install the pinned OpenCV dependency first: npm ci');
   // The preparer verifies the official model/YAML size and SHA-256 before use,
   // then builds the Korean dictionary from that verified YAML.
@@ -41,9 +43,10 @@ export async function buildPPOCRV5Assets({outputDirectory = defaultOutput} = {})
   for (const [name, source] of Object.entries(sources)) {
     const bytes=readFileSync(resolve(root, source));
     // Source checkout line endings must not change immutable asset URLs.
-    write(name, /\.m?js$/.test(name)?Buffer.from(bytes.toString('utf8').replace(/\r\n/g,'\n')):bytes);
+    const text=()=>bytes.toString('utf8').replace(/\r\n/g,'\n');
+    write(name, /\.m?js$/.test(name)?Buffer.from(source.startsWith('src/')?translateSource(text()):text()):bytes);
   }
-  const adapter = readFileSync(resolve(root, 'src/ppocr-v5/adapter.js'), 'utf8').replace(/\r\n/g,'\n').replace('/* PPV5_ASSETS */ {}', JSON.stringify(assets));
+  const adapter = translateSource(readFileSync(resolve(root, 'src/ppocr-v5/adapter.js'), 'utf8').replace(/\r\n/g,'\n')).replace('/* PPV5_ASSETS */ {}', JSON.stringify(assets));
   write('adapter.js', Buffer.from(adapter));
   for (const [name, source] of Object.entries(licenses)) writeFileSync(resolve(outputDirectory, name), readFileSync(resolve(root, source)));
   const metadata = {schemaVersion: 1, model: PPOCRV5_MODEL, runtimeURL: '/ocr/ppocr-v5/' + assets['adapter.js'].file,
