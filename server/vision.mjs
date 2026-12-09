@@ -5,6 +5,12 @@ const MAX_IMAGE=6*1024*1024,MAX_RESULT=8*1024*1024;
 const wordFields='boundingBox,confidence,property(detectedBreak),symbols(text,property(detectedBreak))';
 // Keep word geometry and reading breaks; omit duplicate and per-character geometry.
 const fields='responses(error,textAnnotations(locale),fullTextAnnotation(text,pages(width,height,blocks(paragraphs(words('+wordFields+'))))))';
+// Request language → Vision languageHints (fixed literals, never built from input).
+// 'eng' and 'kor+eng' are the domestic edition's values and keep their hints.
+// The BCP-47 codes are for the global edition: English, Japanese, Traditional
+// and Simplified Chinese.
+const languageHints={eng:'["en"]','kor+eng':'["ko","en"]',en:'["en"]',ja:'["ja"]','zh-Hant':'["zh-Hant"]','zh-Hans':'["zh-Hans"]'};
+const knownLanguage=language=>typeof language==='string'&&Object.hasOwn(languageHints,language);
 const upstreamURL='https://vision.googleapis.com/v1/images:annotate?prettyPrint=false&fields='+encodeURIComponent(fields);
 
 export function createVisionWorker(upstreamFetch,{readBytes,readJSON,json,RequestError,validInput}){
@@ -20,13 +26,17 @@ export function createVisionWorker(upstreamFetch,{readBytes,readJSON,json,Reques
      if(binary){
        language=request.headers.get('x-ocr-language');
        if(request.headers.get('x-ocr-consent')!=='true')throw new RequestError(400,'민감정보 없는 문서임을 먼저 확인해 주세요.');
-       if(!['eng','kor+eng'].includes(language))throw new RequestError(400,'올바른 인식 언어가 필요합니다.');
+       if(!knownLanguage(language))throw new RequestError(400,'올바른 인식 언어가 필요합니다.');
        const bytes=await readBytes(request,MAX_IMAGE,request.signal);
        if(bytes.length<12||bytes[0]!==255||bytes[1]!==216||bytes[2]!==255)throw new RequestError(400,'올바른 JPEG 이미지가 필요합니다.');
        image=Buffer.from(bytes.buffer,bytes.byteOffset,bytes.byteLength).toString('base64');
      }else{
        if(type!=='application/json')throw new RequestError(415,'JPEG 또는 JSON 요청이 필요합니다.');
-       const body=await readJSON(request,8*1024*1024+4096,request.signal);validInput(body);
+       const body=await readJSON(request,8*1024*1024+4096,request.signal);
+       // The shared validator accepts the domestic languages only. A Vision-only hint is
+       // checked against the table above, and the rest of the body is validated as before.
+       const hint=knownLanguage(body?.language)&&body.language!=='eng'&&body.language!=='kor+eng';
+       validInput(hint?{...body,language:'kor+eng'}:body);
        ({language,image}=body);
      }
      if(!env.GOOGLE_VISION_API_KEY)throw new RequestError(503,'Google Vision 서버 키가 아직 설정되지 않았습니다. Cloudflare에 GOOGLE_VISION_API_KEY를 등록해 주세요.','VISION_NOT_CONFIGURED');
@@ -39,7 +49,7 @@ export function createVisionWorker(upstreamFetch,{readBytes,readJSON,json,Reques
      try{
        request.signal.throwIfAborted();
        // Validated base64 and fixed language literals need no multi-megabyte JSON serialization.
-       const body='{"requests":[{"image":{"content":"'+image+'"},"features":[{"type":"DOCUMENT_TEXT_DETECTION","model":"builtin/latest"}],"imageContext":{"languageHints":'+(language==='eng'?'["en"]':'["ko","en"]')+'}}]}';
+       const body='{"requests":[{"image":{"content":"'+image+'"},"features":[{"type":"DOCUMENT_TEXT_DETECTION","model":"builtin/latest"}],"imageContext":{"languageHints":'+languageHints[language]+'}}]}';
        const response=await upstreamFetch(upstreamURL,{method:'POST',signal:ctrl.signal,headers:{'Content-Type':'application/json','x-goog-api-key':env.GOOGLE_VISION_API_KEY},body});
        if(!response.ok){
          let data;try{data=await readJSON(response,64*1024,ctrl.signal);}catch(_){ctrl.signal.throwIfAborted();}

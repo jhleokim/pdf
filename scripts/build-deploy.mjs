@@ -2,7 +2,7 @@ import {tesseractWebAssets,markupWebAssets} from './build.mjs';
 import {mkdirSync,copyFileSync,writeFileSync,readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {finalizeDeploy} from './finalize-deploy.mjs';
+import {finalizeDeploy,deployHeaders} from './finalize-deploy.mjs';
 mkdirSync(new URL('../.deploy/',import.meta.url),{recursive:true});
 copyFileSync(new URL('../index.html',import.meta.url),new URL('../.deploy/index.html',import.meta.url));
 const deployRoot=resolve(fileURLToPath(new URL('../.deploy/',import.meta.url)));
@@ -10,24 +10,7 @@ mkdirSync(new URL('../.deploy/ocr/tesseract/7.0.0/',import.meta.url),{recursive:
 for(const asset of Object.values(tesseractWebAssets))copyFileSync(new URL('../vendor/ocr/'+asset.file,import.meta.url),new URL('../.deploy'+asset.url,import.meta.url));
 mkdirSync(new URL('../.deploy/markup/',import.meta.url),{recursive:true});
 for(const asset of Object.values(markupWebAssets))copyFileSync(new URL('../vendor/markup/'+asset.file,import.meta.url),new URL('../.deploy'+asset.url,import.meta.url));
-writeFileSync(new URL('../.deploy/_headers',import.meta.url),`/*
-  X-Content-Type-Options: nosniff
-  Referrer-Policy: same-origin
-/
-  Cache-Control: no-cache
-/index.html
-  Cache-Control: no-cache
-/ocr/tesseract/*
-  Cache-Control: public, max-age=31536000, immutable
-/ocr/ppocr-v5/*
-  Cache-Control: public, max-age=31536000, immutable
-/ocr/ppocr-v5/manifest.json
-  Cache-Control: no-cache
-/privacy/*
-  Cache-Control: public, max-age=31536000, immutable
-/markup/*
-  Cache-Control: public, max-age=31536000, immutable
-`);
+writeFileSync(new URL('../.deploy/_headers',import.meta.url),deployHeaders);
 // A reused output folder must never publish old QA pages or unrelated files.
 // Read the privacy manifest from the shipped HTML: importing build.mjs may have
 // produced a newer worker when this command follows an independent source edit.

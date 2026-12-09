@@ -2,6 +2,26 @@ import {lstatSync,readdirSync,readFileSync,rmSync,rmdirSync} from 'node:fs';
 import {basename,isAbsolute,relative,resolve,sep} from 'node:path';
 import {createHash} from 'node:crypto';
 
+// Shared by every deployable output folder (domestic .deploy and dist/global).
+export const deployHeaders=`/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: same-origin
+/
+  Cache-Control: no-cache
+/index.html
+  Cache-Control: no-cache
+/ocr/tesseract/*
+  Cache-Control: public, max-age=31536000, immutable
+/ocr/ppocr-v5/*
+  Cache-Control: public, max-age=31536000, immutable
+/ocr/ppocr-v5/manifest.json
+  Cache-Control: no-cache
+/privacy/*
+  Cache-Control: public, max-age=31536000, immutable
+/markup/*
+  Cache-Control: public, max-age=31536000, immutable
+`;
+
 // Old pages can request their version's assets long after a deployment. Retain
 // valid content-addressed production assets, but never arbitrary QA files.
 function historicalHash(file){
