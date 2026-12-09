@@ -53,6 +53,21 @@ test('global build has no domestic-only parts: no Hana 2.0 typeface, no Korean n
  // The bundler may write non-ASCII text as \uXXXX escapes; decode them before looking.
  assert.ok(!HANGUL.test(worker.replace(/\\u([0-9a-f]{4})/gi,(_,hex)=>String.fromCharCode(parseInt(hex,16)))),'Korean left in the privacy worker');
 });
+test('joined text and page numbers read as English, and the domestic page keeps its own joins',{timeout:180000},async()=>{
+ const {html}=await output();
+ // Text that follows a value starts with a space; a page number comes after "Page".
+ for(const text of [
+  "'Gemini')+' is reading text…'","total+' pages applied'","total+' pages converted'","copies.length+' page(s) duplicated'","?' (no text)':''",
+  "targets.length+' pages selected':`Page ${pages.indexOf(p)+1}`",
+  "`Pages ${savePageRange(pageIndices)} · saved in the current document order`",
+  "`Page ${recognizingPage} · ${label}${detail} (${position+1}/${list.length})`",
+  "`Page ${idx+1} · ${d.name} · source page ${d.index+1}`"
+ ])assert.ok(html.includes(text),'missing '+text);
+ // The marks that name a sense are for the build only.
+ assert.ok(!html.includes('i18n:')&&!html.includes("' p.'"));
+ const domestic=fs.readFileSync(path.join(root,'index.html'),'utf8');
+ assert.ok(domestic.includes("(pages.indexOf(p)+1)+'페이지'")&&domestic.includes("savePageRange(pageIndices)+'쪽 · 현재 문서 순서대로 저장'")&&!domestic.includes('i18n:'));
+});
 test('the check itself fails a page that mixes in domestic-only parts',async()=>{
  const {domesticOnlyProblems}=await globalBuild,clean='<html lang="en"><body><button title="Save">Save</button></body></html>';
  assert.deepEqual(domesticOnlyProblems(clean,['index.html']),[]);

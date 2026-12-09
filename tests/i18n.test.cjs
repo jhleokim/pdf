@@ -55,6 +55,76 @@ test('a translation may only use the delimiters and placeholders of its source t
  assert.match(translationProblem('저장',{string:'Save'}),/default/);
  assert.match(translationProblem('저장',{'':'Save',button:'Save'}),/unknown kind/);
 });
+test('a marked literal takes the sense the code names, and only that one',async()=>{
+ const {translate,extractUses,translationProblem}=await i18n;
+ // '3페이지' is "3 pages" in most places and "Page 3" in the heading that names one page.
+ const source="title=many?n+'페이지 선택':/*i18n:page-number*/`${n}페이지`;count=`${n}페이지`;";
+ const entries={'페이지 선택':' pages selected','{0}페이지':{'':'{0} pages','@page-number':'Page {0}'}};
+ const {text,missing,glued}=translate(source,entries,'js');
+ assert.equal(text,"title=many?n+' pages selected':`Page ${n}`;count=`${n} pages`;");
+ assert.deepEqual([missing,glued],[[],[]]);
+ new vm.Script('function f(n,many){let title,count;'+text+'}');
+ // The mark is the sense of the literal after it: not a comment to skip, not screen text.
+ assert.deepEqual(extractUses(source,'js'),[{kind:'string',key:'페이지 선택'},{kind:'template',key:'{0}페이지',context:'page-number'},{kind:'template',key:'{0}페이지'}]);
+ // A sense is never guessed, in either direction.
+ assert.deepEqual(translate(source,{...entries,'{0}페이지':'{0} pages'},'js').missing,['{0}페이지']);
+ assert.deepEqual(translate('a=`${n}페이지`;',{'{0}페이지':{'@page-number':'Page {0}'}},'js').missing,['{0}페이지']);
+ assert.equal(translationProblem('{0}페이지',{'@page-number':'Page {0}'}),null);
+ assert.match(translationProblem('{0}페이지',{'@page-number':'Page'}),/placeholders/);
+ assert.match(translationProblem('{0}페이지',{}),/empty/);
+});
+test('a translation that would run into the text next to it is reported',async()=>{
+ const {translate}=await i18n;
+ const glued=(source,entries,type='js')=>translate(source,entries,type).glued;
+ // The five joins that shipped glued in the first English catalog, as the code writes them:
+ // 'Google VisionReading this text…', '1 / 3Applying pages', '2Pages duplicated', 'Flatten to image(no text)'.
+ const source="label=(provider==='vision'?'Google Vision':'Gemini')+'이 글자를 읽는 중…';a=done+' / '+total+'페이지 반영';b=done+' / '+total+'페이지 변환';toast(copies.length+'페이지를 복제했습니다');c=formats[format].label+(image&&!text?'(글자 없음)':'');";
+ const first={'이 글자를 읽는 중…':'Reading this text…','페이지 반영':'Applying pages','페이지 변환':'Converting pages','페이지를 복제했습니다':'Pages duplicated','(글자 없음)':'(no text)'};
+ const reports=glued(source,first);
+ assert.equal(reports.length,5);
+ for(const text of Object.values(first))assert.ok(reports.some(report=>report.startsWith(JSON.stringify(text))),'not reported: '+text);
+ assert.deepEqual(glued(source,{'이 글자를 읽는 중…':' is reading text…','페이지 반영':' pages applied','페이지 변환':' pages converted','페이지를 복제했습니다':' page(s) duplicated','(글자 없음)':' (no text)'}),[]);
+ // Both ends of a literal count.
+ assert.equal(glued("a='총 '+n+'쪽';",{'총 ':'Total','쪽':'pages'}).length,2);
+ assert.deepEqual(glued("a='총 '+n+'쪽';",{'총 ':'Total: ','쪽':' pages'}),[]);
+ // So do the branches of a choice in brackets.
+ assert.equal(glued("a=(all?'전체 ':'선택한 ')+n+'쪽 저장';",{'전체 ':'All','선택한 ':'Selected ','쪽 저장':' pages to save'}).length,1);
+ // A neighbour that is itself a literal is compared edge to edge.
+ assert.deepEqual(glued("a=(slow?'모델 준비':'인식')+' 시간 초과';",{'모델 준비':'Preparing model','인식':'Recognition',' 시간 초과':' timed out'}),[]);
+ assert.equal(glued("a='('+'쪽'+')';b='합계'+'쪽';",{'쪽':'pages','합계':'Total'}).length,1);
+ // Punctuation that belongs to the word before it, and a unit after a number, are not glue.
+ assert.deepEqual(glued("a=n+'쪽.';b=dpi+'dpi 이미지';c=m+'분 '+s+'초';d=name+'_편집본';e=n+'개: 확인';f='p.'+n+'쪽';",{'쪽.':'.','dpi 이미지':'dpi image','분 ':'m ','초':'s','_편집본':'_edited','개: 확인':': check','쪽':' (page)'}),[]);
+ // Templates: the text around ${…}, and the literals an expression can yield.
+ assert.equal(glued("a=`${n}쪽 ${on?'수동':'자동'}모드`;",{'{0}쪽 {1}모드':'Page{0} {1}mode','수동':'manual','자동':'auto'}).length,2);
+ assert.deepEqual(glued("a=`${n}쪽 ${on?'수동':'자동'}모드${part?' · 일부':''}`;",{'{0}쪽 {1}모드{2}':'Page {0}, {1} mode{2}','수동':'manual','자동':'auto',' · 일부':' · partial'}),[]);
+ assert.equal(glued("a=`${n}쪽${part?'(일부)':''}`;",{'{0}쪽{1}':'Page {0}{1}','(일부)':'(partial)'}).length,1);
+ // HTML: a counter right after the number in an element. A heading followed by its text is not one.
+ assert.equal(glued('<span><b>3</b>쪽</span><div><b>제목</b>설명</div>',{'쪽':'pages','설명':'Description'},'html').length,1);
+ assert.deepEqual(glued('<span><b>3</b>쪽</span>',{'쪽':' pages'},'html'),[]);
+ assert.equal(glued("el.innerHTML=`<b>${count}</b>개 선택됨`;",{'개 선택됨':'selected'}).length,1);
+ // Korean glues by design, so nothing is reported for text that is not translated.
+ assert.deepEqual(glued(source,{}),[]);
+});
+test('global screen text never runs into the value next to it',async()=>{
+ const {translate,loadCatalog}=await i18n,{runtimeSources}=await catalog,{buildHTML}=await import('../scripts/build.mjs');
+ const en=loadCatalog('en'),page=buildHTML({target:'global',locale:'ko'});
+ const sources=[[page,'html'],...runtimeSources.map(file=>[fs.readFileSync(path.join(root,file),'utf8'),'js'])];
+ for(const [source,type] of sources)assert.deepEqual(translate(source,en,type).glued,[]);
+ // The check is live on the real page: the first catalog's wording for these five is caught again.
+ const first={'이 글자를 읽는 중…':'Reading this text…','페이지 반영':'Applying pages','페이지 변환':'Converting pages','페이지를 복제했습니다':'Pages duplicated','(글자 없음)':'(no text)'};
+ const reports=translate(page,{...en,...first}).glued;
+ assert.equal(reports.length,5,reports.join('\n'));
+ for(const text of Object.values(first))assert.ok(reports.some(report=>report.startsWith(JSON.stringify(text))),'not reported: '+text);
+});
+test('the catalog check ties every use to a variant and every variant to a use',async()=>{
+ const {catalogProblems}=await catalog;
+ const used={domestic:['쪽'],global:['쪽','{0}쪽'],uses:[{key:'쪽',kind:'text'},{key:'쪽',kind:'string'},{key:'{0}쪽',kind:'template',context:'page-number'}]};
+ const ko={'쪽':'쪽','{0}쪽':'{0}쪽'};
+ assert.deepEqual(catalogProblems(used,ko,{'쪽':{'':'pages',string:' pages'},'{0}쪽':{'@page-number':'Page {0}'}}),[]);
+ assert.match(catalogProblems(used,ko,{'쪽':'pages','{0}쪽':'Page {0}'}).join('\n'),/lacks "@page-number"/);
+ assert.match(catalogProblems(used,ko,{'쪽':{'':'pages',string:' pages',suffix:' pages'},'{0}쪽':{'@page-number':'Page {0}'}}).join('\n'),/variant "suffix" is used nowhere/);
+ assert.match(catalogProblems(used,ko,{'쪽':{'':'pages',string:' pages'},'{0}쪽':{'@page-number':'Page {0}','@count':'{0} pages'}}).join('\n'),/variant "@count" is used nowhere/);
+});
 
 test('domestic screen text is unchanged: every message of the domestic build is the text recorded in ko.json',async()=>{
  const {domestic}=await messages(),ko=json('src/locales/ko.json');

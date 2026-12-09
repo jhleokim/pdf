@@ -13,7 +13,14 @@ export const globalEdits={
   // A PDF set in Hana falls back to the ordinary serif/sans match below this line.
   'src/line-edit.js':[["if(/hana/.test(name))return {font:bold?'hana-bold':'hana-regular',bold:false,italic,name:raw};",'']],
   // This check reads our own error text, which is English in the global edition.
-  'src/editor.js':[["/디코딩/.test(m)?","/decoding/i.test(m)?"]]
+  'src/editor.js':[["/디코딩/.test(m)?","/decoding/i.test(m)?"]],
+  // Korean puts a page number before its counter ('3'+'쪽'), so a translator who only
+  // gets the counter cannot write "Page 3". Each edit below turns such a join into one
+  // template, which the catalog then holds as a whole sentence with {0}, {1}, ….
+  // /*i18n:name*/ names the sense where the same words also count pages ("3 pages").
+  'src/page-context-menu.js':[["(pages.indexOf(p)+1)+'페이지'","/*i18n:page-number*/`${pages.indexOf(p)+1}페이지`"]],
+  'src/save-ui.js':[["savePageRange(pageIndices)+'쪽 · 현재 문서 순서대로 저장'","`${savePageRange(pageIndices)}쪽 · 현재 문서 순서대로 저장`"]],
+  'src/pro-tools-ui.js':[["recognizingPage+'쪽 · '+label+detail+' ('+(position+1)+'/'+list.length+')'","`${recognizingPage}쪽 · ${label}${detail} (${position+1}/${list.length})`"]]
 };
 // Extra runtime files of the global edition, loaded after the listed shared file.
 export const globalRuntime={'pro-vision-ui.js':['global-ocr-languages.js']};

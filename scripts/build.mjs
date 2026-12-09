@@ -118,6 +118,7 @@ if(locale==='ko')return html+'\n';
 const catalog=loadCatalog(locale),versioned=Object.fromEntries(Object.entries(catalog).filter(([key])=>key.includes('{version}')).map(([key,value])=>[key.split('{version}').join(version),value.split('{version}').join(version)]));
 const translated=translate(html,{...catalog,...versioned});
 if(translated.missing.length)throw new Error('Missing '+locale+' screen text for '+translated.missing.length+' message(s). Run "npm run i18n" and add them to src/locales/'+locale+'.json:\n'+translated.missing.slice(0,20).map(key=>'  '+JSON.stringify(versionKey(key,version))).join('\n'));
+if(translated.glued.length)throw new Error(translated.glued.length+' '+locale+' screen text(s) would run into the text next to them. Fix src/locales/'+locale+'.json:\n'+translated.glued.slice(0,20).map(text=>'  '+text).join('\n'));
 return translated.text+'\n';
 })(target==='global'?file=>globalSource(file,readSource(file)):readSource);
 }

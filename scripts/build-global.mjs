@@ -48,6 +48,7 @@ export async function buildGlobal({outputDirectory=globalOutput}={}){
   const translateSource=source=>{
     const result=translate(source,catalog,'js');
     if(result.missing.length)throw new Error('Missing '+GLOBAL_LOCALE+' screen text in a worker file: '+JSON.stringify(result.missing[0]));
+    if(result.glued.length)throw new Error(GLOBAL_LOCALE+' screen text in a worker file would run into the text next to it: '+result.glued[0]);
     return result.text;
   };
   const message=key=>{if(!Object.hasOwn(catalog,key))throw new Error('Missing '+GLOBAL_LOCALE+' screen text: '+JSON.stringify(key));return catalog[key];};
