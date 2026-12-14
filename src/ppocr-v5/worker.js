@@ -1,6 +1,14 @@
-/* Classic Worker: the verified PP-OCRv5 engine uses WASM, never WebGPU. */
+/* Classic Worker. WASM by default; on the web, a real (not software) WebGPU
+ * adapter runs the two models on the graphics card through ONNX Runtime's
+ * WebGPU build. Pre/post-processing and the result format are the same. */
 'use strict';
-let engine, requestID = 0, phase = 'init';
+let engine, requestID = 0, phase = 'init', backend = 'wasm';
+async function usableGPU() {
+  try {
+    const adapter = await self.navigator?.gpu?.requestAdapter?.();
+    return !!adapter && !(adapter.info?.isFallbackAdapter ?? adapter.isFallbackAdapter);
+  } catch {return false;}
+}
 const progress = (status, detail, value = 0) => postMessage({id: requestID, type: 'progress', progress: {status, detail, progress: Math.max(0, Math.min(1, value))}});
 
 async function readAsset(name, urls, assets, embedded) {
@@ -47,12 +55,34 @@ onmessage = async ({data}) => {
         ort.env.wasm.wasmPaths={mjs:embedded.moduleURL};
         ort.env.wasm.wasmBinary=await readAsset('ort-wasm-simd-threaded.wasm',urls,assets,embedded.buffers);
       }else{
-        importScripts(urls['ort.js'], urls['opencv.js'], urls['engine.js']);
-        ort.env.wasm.wasmPaths = {mjs: urls['ort-wasm-simd-threaded.mjs'], wasm: urls['ort-wasm-simd-threaded.wasm']};
+        // The standalone file has no GPU build; the web build has it only when published.
+        const gpu = data.gpu !== false && !!urls['ort-webgpu.js'] && await usableGPU();
+        importScripts(gpu ? urls['ort-webgpu.js'] : urls['ort.js'], urls['opencv.js'], urls['engine.js']);
+        ort.env.wasm.wasmPaths = gpu ? {mjs: urls['ort-wasm-simd-threaded.asyncify.mjs'], wasm: urls['ort-wasm-simd-threaded.asyncify.wasm']} : {mjs: urls['ort-wasm-simd-threaded.mjs'], wasm: urls['ort-wasm-simd-threaded.wasm']};
+        if (gpu) backend = 'webgpu';
       }
-      engine = await createPPV5({asset: name => readAsset(name, urls, assets,embedded?.buffers), onProgress: (label, value) => progress(phase === 'init' ? 'preparing engine' : 'recognizing text', label, phase === 'init' ? 0 : .1 + .89 * (value || 0))});
+      const options = {asset: name => readAsset(name, urls, assets,embedded?.buffers), onProgress: (label, value) => progress(phase === 'init' ? 'preparing engine' : 'recognizing text', label, phase === 'init' ? 0 : .1 + .89 * (value || 0))};
+      try {engine = await createPPV5({...options, backend});}
+      catch (error) {
+        if (backend !== 'webgpu') throw error;
+        // A GPU that fails to start (driver, lost device) falls back to the CPU path of the same runtime.
+        backend = 'wasm'; engine = await createPPV5({...options, backend});
+      }
       if(embedded){ort.env.wasm.wasmBinary=undefined;embedded.buffers={};}
-      postMessage({id: data.id, type: 'result', result: {ready: true}});
+      postMessage({id: data.id, type: 'result', result: {ready: true, backend}});
+    } else if (data.type === 'recognize' && data.bitmap) {
+      const bitmap = data.bitmap;
+      try {
+        if (!engine || !Number.isSafeInteger(data.width) || !Number.isSafeInteger(data.height) || data.width < 1 || data.height < 1 || data.width * data.height > 6000000 || typeof bitmap.width !== 'number' || bitmap.width < data.width || bitmap.height < data.height) throw Error('인식할 페이지 데이터가 올바르지 않습니다.');
+        const canvas = new OffscreenCanvas(data.width, data.height);
+        try {
+          canvas.getContext('2d').drawImage(bitmap, 0, 0, data.width, data.height);
+          bitmap.close();
+          const result = await engine.recognize(canvas, {size: 1536});
+          progress('recognizing text', '글줄 인식 완료', 1);
+          postMessage({id: data.id, type: 'result', result});
+        } finally {canvas.width = canvas.height = 0;}
+      } finally {bitmap.close?.();}
     } else if (data.type === 'recognize') {
       if (!engine || !Number.isSafeInteger(data.width) || !Number.isSafeInteger(data.height) || data.width < 1 || data.height < 1 || data.width * data.height > 6000000 || data.pixels?.byteLength !== data.width * data.height * 4) throw Error('인식할 페이지 데이터가 올바르지 않습니다.');
       const canvas = new OffscreenCanvas(data.width, data.height);
