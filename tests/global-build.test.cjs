@@ -109,5 +109,10 @@ test('global wrangler config targets dist/global and pdf.kokzipper.net apart fro
  assert.equal(globalCfg.build?.command,'node scripts/build-global.mjs');
  assert.equal(globalCfg.assets?.directory,'./dist/global');
  assert.notEqual(globalCfg.ratelimits?.[0]?.namespace_id,domestic.ratelimits?.[0]?.namespace_id);
+ assert.equal(globalCfg.ratelimits?.some(r=>r.name==='OCR_IP_RATE_LIMIT'),true);
+ assert.equal(globalCfg.d1_databases?.[0]?.binding,'OCR_QUOTA_DB');
+ assert.equal(globalCfg.vars?.REQUIRE_SAME_ORIGIN,'true');
+ assert.equal(globalCfg.vars?.VISION_DAILY_LIMIT,'500');
+ assert.equal(globalCfg.vars?.VISION_IP_DAILY_LIMIT,'50');
  assert.ok(!/hanatrust/i.test(globalRaw),'global wrangler config must not reference domestic host');
 });

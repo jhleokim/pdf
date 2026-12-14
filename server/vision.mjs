@@ -1,5 +1,6 @@
 import VisionResult from '../src/pro-vision-result.js';
 import {Buffer} from 'node:buffer';
+import {checkOrigin,enforceIpRateLimit,enforceDailyQuota} from './quota.mjs';
 
 const MAX_IMAGE=6*1024*1024,MAX_RESULT=8*1024*1024;
 const wordFields='boundingBox,confidence,property(detectedBreak),symbols(text,property(detectedBreak))';
@@ -13,11 +14,11 @@ const languageHints={eng:'["en"]','kor+eng':'["ko","en"]',en:'["en"]',ja:'["ja"]
 const knownLanguage=language=>typeof language==='string'&&Object.hasOwn(languageHints,language);
 const upstreamURL='https://vision.googleapis.com/v1/images:annotate?prettyPrint=false&fields='+encodeURIComponent(fields);
 
-export function createVisionWorker(upstreamFetch,{readBytes,readJSON,json,RequestError,validInput}){
+export function createVisionWorker(upstreamFetch,{readBytes,readJSON,json,RequestError,validInput,now=Date.now}){
  const {normalize,mappedError}=VisionResult.createNormalizer(RequestError);
  const invalid=()=>new RequestError(502,'Google Vision 결과 형식을 확인하지 못했습니다.','VISION_RESULT_INVALID');
  return {async fetch(request,env){
-   const origin=request.headers.get('origin');if(origin&&origin!==new URL(request.url).origin)return json({error:'허용되지 않은 요청 출처입니다.'},403);
+   try{checkOrigin(request,new URL(request.url),env,RequestError);}catch(e){if(e instanceof RequestError)return json({error:e.message,...(e.code?{code:e.code}:{})},e.status);throw e;}
    if(request.method==='GET')return json({available:!!env.GOOGLE_VISION_API_KEY,model:'builtin/latest'});
    if(request.method!=='POST')return json({error:'POST 요청이 필요합니다.'},405,{Allow:'GET, POST'});
    try{
@@ -41,7 +42,9 @@ export function createVisionWorker(upstreamFetch,{readBytes,readJSON,json,Reques
      }
      if(!env.GOOGLE_VISION_API_KEY)throw new RequestError(503,'Google Vision 서버 키가 아직 설정되지 않았습니다. Cloudflare에 GOOGLE_VISION_API_KEY를 등록해 주세요.','VISION_NOT_CONFIGURED');
      if(!env.OCR_RATE_LIMIT)throw new RequestError(503,'OCR 요청 제한 설정을 확인해 주세요.');
+     const ipContext=await enforceIpRateLimit(request,env,now,RequestError);
      const {success}=await env.OCR_RATE_LIMIT.limit({key:'pdf-vision-ocr'});if(!success)throw new RequestError(429,'Google Vision 요청이 많습니다. 1분 뒤 다시 시도하세요.','VISION_RATE_LIMIT',60);
+     await enforceDailyQuota(request,env,now,RequestError,ipContext);
      const ctrl=new AbortController(),abort=()=>ctrl.abort(request.signal.reason),timer=setTimeout(()=>ctrl.abort(new RequestError(504,'Google Vision 응답 시간이 초과됐습니다.','VISION_TIMEOUT')),45000);
      request.signal.addEventListener('abort',abort,{once:true});
      let handedOff=false;

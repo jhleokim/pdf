@@ -31,12 +31,28 @@
       "/api/*"
     ]
   },
+  "d1_databases": [
+    {
+      "binding": "OCR_QUOTA_DB",
+      "database_name": "pdf-global-quota",
+      "database_id": "8154b93b-65c4-4044-95eb-0ad25963b706",
+      "migrations_dir": "migrations"
+    }
+  ],
   "ratelimits": [
     {
       "name": "OCR_RATE_LIMIT",
       "namespace_id": "39082027",
       "simple": {
-        "limit": 15,
+        "limit": 10,
+        "period": 60
+      }
+    },
+    {
+      "name": "OCR_IP_RATE_LIMIT",
+      "namespace_id": "39082028",
+      "simple": {
+        "limit": 5,
         "period": 60
       }
     }
@@ -46,6 +62,10 @@
     "head_sampling_rate": 0.1
   },
   "vars": {
+    "EDITION": "global",
+    "REQUIRE_SAME_ORIGIN": "true",
+    "VISION_DAILY_LIMIT": "500",
+    "VISION_IP_DAILY_LIMIT": "50",
     "GEMINI_MODEL": "gemini-3.8-flash",
     "GEMINI_FALLBACK_MODEL": "gemini-3.7-flash"
   }

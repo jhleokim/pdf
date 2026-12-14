@@ -115,7 +115,7 @@ function resultLines(input){
   let parsed;try{parsed=JSON.parse(text);}catch(_){throw new RequestError(502,'Gemini 인식 결과를 읽지 못했습니다.','GEMINI_RESULT_INVALID');}
   return validLines(parsed);
 }
-export function createWorker(upstreamFetch=fetch,wait=retryDelay,now=Date.now){const vision=createVisionWorker(upstreamFetch,{readBytes,readJSON,json,RequestError,validInput});return {
+export function createWorker(upstreamFetch=fetch,wait=retryDelay,now=Date.now){const vision=createVisionWorker(upstreamFetch,{readBytes,readJSON,json,RequestError,validInput,now});return {
   /** @param {Request} request @param {Env} env */
   async fetch(request,env){
   const url=new URL(request.url);if(url.pathname==='/api/ocr/vision')return vision.fetch(request,env);if(url.pathname!==PATH){if(url.pathname.startsWith('/api/'))return json({error:'없는 API 경로입니다.'},404);return env.ASSETS.fetch(request);}

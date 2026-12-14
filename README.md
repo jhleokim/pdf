@@ -242,7 +242,7 @@ npm test
 npm run test:e2e       # 두 빌드의 브라우저 시나리오 (Chrome 또는 Edge 필요)
 ```
 
-`dist/global/`은 `index.html`, `_headers`, `ocr/`, `markup/`, `privacy/`를 모두 담은 정적 폴더라서 그대로 정적 서버에 올려 확인할 수 있습니다. 매번 폴더를 비우고 새로 만듭니다. 글로벌판 배포 설정은 `wrangler.global.jsonc`(`pdf-global` Worker, 커스텀 도메인 `pdf.kokzipper.net`, `workers_dev: false`)에 분리되어 있으며 `npm run deploy:global`로 배포합니다. 국내판 설정(`wrangler.jsonc`)은 건드리지 않습니다. 클라우드 OCR(Google Vision · Gemini)을 글로벌판에서도 쓰려면 `pdf-global` Worker에 `GOOGLE_VISION_API_KEY`, `GEMINI_API_KEY` 비밀값을 따로 등록해야 합니다.
+`dist/global/`은 `index.html`, `_headers`, `ocr/`, `markup/`, `privacy/`를 모두 담은 정적 폴더라서 그대로 정적 서버에 올려 확인할 수 있습니다. 매번 폴더를 비우고 새로 만듭니다. 글로벌판 배포 설정은 `wrangler.global.jsonc`(`pdf-global` Worker, 커스텀 도메인 `pdf.kokzipper.net`, `workers_dev: false`)에 분리되어 있으며 `npm run deploy:global`로 배포합니다. 국내판 설정(`wrangler.jsonc`)은 건드리지 않습니다. 글로벌판의 Google Vision API는 D1(`pdf-global-quota`)로 일일 전체 상한 500페이지·IP당 일일 50페이지·IP당 분당 5회·Same-Origin POST 검사를 적용해 어뷰징을 막습니다(원본 IP는 저장하지 않고 일별 SHA-256 해시만 사용). 클라우드 OCR(Google Vision · Gemini)을 글로벌판에서도 쓰려면 `pdf-global` Worker에 `GOOGLE_VISION_API_KEY`, `GEMINI_API_KEY` 비밀값을 따로 등록해야 합니다.
 
 | 구분 | 국내판 | 글로벌판 |
 | --- | --- | --- |
