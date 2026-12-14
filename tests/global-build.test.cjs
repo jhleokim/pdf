@@ -95,3 +95,19 @@ test('the image-read error is still recognised after translation',async()=>{
  assert.match(en['이미지 디코딩 실패'],/decoding/i);
  assert.ok((await build).buildHTML({target:'global'}).includes('/decoding/i.test(m)'));
 });
+test('global wrangler config targets dist/global and pdf.kokzipper.net apart from the domestic worker',()=>{
+ const stripComments=text=>text.replace(/^\s*\/\/.*$/gm,'');
+ const domestic=JSON.parse(stripComments(fs.readFileSync(path.join(root,'wrangler.jsonc'),'utf8')));
+ const globalRaw=fs.readFileSync(path.join(root,'wrangler.global.jsonc'),'utf8');
+ const globalCfg=JSON.parse(stripComments(globalRaw));
+ assert.notEqual(globalCfg.name,domestic.name);
+ assert.equal(globalCfg.name,'pdf-global');
+ assert.equal(globalCfg.main,'server/worker.mjs');
+ assert.equal(globalCfg.workers_dev,false);
+ assert.equal(globalCfg.preview_urls,false);
+ assert.deepEqual(globalCfg.routes,[{pattern:'pdf.kokzipper.net',custom_domain:true}]);
+ assert.equal(globalCfg.build?.command,'node scripts/build-global.mjs');
+ assert.equal(globalCfg.assets?.directory,'./dist/global');
+ assert.notEqual(globalCfg.ratelimits?.[0]?.namespace_id,domestic.ratelimits?.[0]?.namespace_id);
+ assert.ok(!/hanatrust/i.test(globalRaw),'global wrangler config must not reference domestic host');
+});

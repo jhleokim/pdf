@@ -242,7 +242,7 @@ npm test
 npm run test:e2e       # 두 빌드의 브라우저 시나리오 (Chrome 또는 Edge 필요)
 ```
 
-`dist/global/`은 `index.html`, `_headers`, `ocr/`, `markup/`, `privacy/`를 모두 담은 정적 폴더라서 그대로 정적 서버에 올려 확인할 수 있습니다. 매번 폴더를 비우고 새로 만듭니다. 배포 설정(`wrangler.jsonc`)은 국내판 것만 있으며 글로벌판 배포 주소는 아직 정하지 않았습니다.
+`dist/global/`은 `index.html`, `_headers`, `ocr/`, `markup/`, `privacy/`를 모두 담은 정적 폴더라서 그대로 정적 서버에 올려 확인할 수 있습니다. 매번 폴더를 비우고 새로 만듭니다. 글로벌판 배포 설정은 `wrangler.global.jsonc`(`pdf-global` Worker, 커스텀 도메인 `pdf.kokzipper.net`, `workers_dev: false`)에 분리되어 있으며 `npm run deploy:global`로 배포합니다. 국내판 설정(`wrangler.jsonc`)은 건드리지 않습니다. 클라우드 OCR(Google Vision · Gemini)을 글로벌판에서도 쓰려면 `pdf-global` Worker에 `GOOGLE_VISION_API_KEY`, `GEMINI_API_KEY` 비밀값을 따로 등록해야 합니다.
 
 | 구분 | 국내판 | 글로벌판 |
 | --- | --- | --- |

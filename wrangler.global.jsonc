@@ -1,0 +1,52 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "pdf-global",
+  "main": "server/worker.mjs",
+  "compatibility_date": "2026-09-08",
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "keep_vars": true,
+  // No *.workers.dev address or preview URLs: reachable only on the global custom domain.
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    {
+      "pattern": "pdf.kokzipper.net",
+      "custom_domain": true
+    }
+  ],
+  // Keep Gemini requests near a supported Google Cloud region instead of an arbitrary edge location.
+  // Static assets continue to be served near the visitor.
+  "placement": {
+    "region": "gcp:us-east4"
+  },
+  "build": {
+    "command": "node scripts/build-global.mjs"
+  },
+  "assets": {
+    "directory": "./dist/global",
+    "binding": "ASSETS",
+    "run_worker_first": [
+      "/api/*"
+    ]
+  },
+  "ratelimits": [
+    {
+      "name": "OCR_RATE_LIMIT",
+      "namespace_id": "39082027",
+      "simple": {
+        "limit": 15,
+        "period": 60
+      }
+    }
+  ],
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 0.1
+  },
+  "vars": {
+    "GEMINI_MODEL": "gemini-3.8-flash",
+    "GEMINI_FALLBACK_MODEL": "gemini-3.7-flash"
+  }
+}
