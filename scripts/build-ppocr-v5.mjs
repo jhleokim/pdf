@@ -7,11 +7,18 @@ import {execFileSync} from 'node:child_process';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const defaultOutput = resolve(root, '.deploy/ocr/ppocr-v5');
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+// About 26MB that only a browser with a real WebGPU adapter downloads. The
+// standalone file leaves them out and always runs on WASM.
+export const GPU_ASSETS = new Set(['ort-webgpu.js', 'ort-wasm-simd-threaded.asyncify.mjs', 'ort-wasm-simd-threaded.asyncify.wasm']);
 export const PPOCRV5_MODEL = 'PP-OCRv5/korean-mobile/5c6f574b8e2230adf4287b33e736d71b9fabd28e/det-e6f4fa85/browser-v1';
 const sources = {
   'ort.js': 'node_modules/onnxruntime-web/dist/ort.wasm.min.js',
   'ort-wasm-simd-threaded.mjs': 'node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.mjs',
   'ort-wasm-simd-threaded.wasm': 'node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm',
+  // WebGPU build of the same runtime, web edition only (see GPU_ASSETS).
+  'ort-webgpu.js': 'node_modules/onnxruntime-web/dist/ort.webgpu.min.js',
+  'ort-wasm-simd-threaded.asyncify.mjs': 'node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.asyncify.mjs',
+  'ort-wasm-simd-threaded.asyncify.wasm': 'node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.asyncify.wasm',
   'opencv.js': 'node_modules/@techstark/opencv-js/dist/opencv.js',
   'engine.js': 'src/ppocr-v5/engine.js',
   'worker.js': 'src/ppocr-v5/worker.js',
@@ -66,7 +73,7 @@ export function getPPOCRV5Bootstrap({standalone = false, outputDirectory = defau
   let setup = 'const runtimeURL=' + JSON.stringify(metadata.runtimeURL) + ';';
   if (standalone) {
     const mime = name => name.endsWith('.wasm') ? 'application/wasm' : /\.(?:m?js)$/.test(name) ? 'text/javascript' : name.endsWith('.json') ? 'application/json' : 'application/octet-stream';
-    const embedded = Object.fromEntries(Object.entries(metadata.assets).map(([name, asset]) => {
+    const embedded = Object.fromEntries(Object.entries(metadata.assets).filter(([name]) => !GPU_ASSETS.has(name)).map(([name, asset]) => {
       const bytes = readFileSync(resolve(outputDirectory, asset.file));
       if (bytes.length !== asset.bytes || sha(bytes) !== asset.sha256) throw Error('PP-OCRv5 standalone integrity mismatch: ' + name);
       return [name, {mime: mime(name), data: bytes.toString('base64')}];

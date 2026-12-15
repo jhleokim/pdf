@@ -20,7 +20,6 @@ export const globalEdits={
   // /*i18n:name*/ names the sense where the same words also count pages ("3 pages").
   'src/page-context-menu.js':[["(pages.indexOf(p)+1)+'페이지'","/*i18n:page-number*/`${pages.indexOf(p)+1}페이지`"]],
   'src/save-ui.js':[["savePageRange(pageIndices)+'쪽 · 현재 문서 순서대로 저장'","`${savePageRange(pageIndices)}쪽 · 현재 문서 순서대로 저장`"]],
-  'src/pro-tools-ui.js':[["recognizingPage+'쪽 · '+label+detail+' ('+(position+1)+'/'+list.length+')'","`${recognizingPage}쪽 · ${label}${detail} (${position+1}/${list.length})`"]]
 };
 // Extra runtime files of the global edition, loaded after the listed shared file.
 export const globalRuntime={'pro-vision-ui.js':['global-ocr-languages.js']};

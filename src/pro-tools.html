@@ -38,6 +38,7 @@
     <div class="pro-two-fields"><label class="pro-field" for="ocrScope"><span>인식 범위</span><select id="ocrScope"><option value="current" selected>현재 페이지</option><option value="selected">선택한 페이지</option><option value="all">모든 페이지</option></select></label><button class="btn" id="ocrRun">텍스트 인식</button></div>
       <p id="ocrProcessingNote" class="pro-hint">기존 글자를 유지하면서 스캔 영역을 추가 인식합니다. Paddle OCR은 기기에서 처리합니다.</p>
 <!-- cloud-ocr-tools -->
+    <label class="pro-check" id="ocrKeepField"><input type="checkbox" id="ocrKeep" checked><span>완료한 페이지를 이 기기에 7일간 보관 · 탭이 닫혀도 이어서 인식</span></label>
     <p id="ocrStatus" class="pro-hint" role="status" aria-live="polite">인식 엔진과 한글·영어 데이터가 포함되어 오프라인에서도 사용할 수 있습니다.</p>
     <div id="ocrResults" hidden>
       <label class="pro-field" for="ocrResultPage"><span>인식 결과</span><select id="ocrResultPage"></select></label>

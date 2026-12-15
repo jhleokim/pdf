@@ -177,7 +177,7 @@ async function loadFiles(fileList){
     }
   }finally{
     try{
-      if(started){render();if(pages.length&&!previewUid)void showPreview(pages[0]);if(typeof commitEditHistory==='function')commitEditHistory(history,'파일 추가');}
+      if(started){render();if(pages.length&&!previewUid)void showPreview(pages[0]);if(typeof commitEditHistory==='function')commitEditHistory(history,'파일 추가');if(typeof announceOCRRecovery==='function')void announceOCRRecovery();}
     }finally{
       if(started){busy(false);progress(0);if(signal.aborted)toast('불러오기를 취소했습니다. 완료된 파일과 기존 편집은 유지됩니다.');}
       if(started){cancel.onclick=priorCancel;cancel.hidden=priorHidden;cancel.disabled=priorDisabled;}

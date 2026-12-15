@@ -60,7 +60,7 @@ test('joined text and page numbers read as English, and the domestic page keeps 
   "'Gemini')+' is reading text…'","total+' pages applied'","total+' pages converted'","copies.length+' page(s) duplicated'","?' (no text)':''",
   "targets.length+' pages selected':`Page ${pages.indexOf(p)+1}`",
   "`Pages ${savePageRange(pageIndices)} · saved in the current document order`",
-  "`Page ${recognizingPage} · ${label}${detail} (${position+1}/${list.length})`",
+  "`Page ${state.page} · ${label}${detail} (${where})`",
   "`Page ${idx+1} · ${d.name} · source page ${d.index+1}`"
  ])assert.ok(html.includes(text),'missing '+text);
  // The marks that name a sense are for the build only.

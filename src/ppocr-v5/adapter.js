@@ -23,7 +23,7 @@
       confidence: words.length ? words.reduce((sum, word) => sum + word.confidence, 0) / words.length : 0,
       source: 'paddle-v5', model: MODEL, status: 'complete', granularity: 'line',
       canEmbed: words.length > 0, elapsedMs: result.elapsedMs, detected: result.detected,
-      backend: 'wasm-single-thread', columns: result.columns};
+      backend: result.backend || 'wasm-single-thread', columns: result.columns};
   }
 
   async function createSession(signal, onProgress, options = {}) {
@@ -34,7 +34,7 @@
     const urls = options.urls || root.PDFPaddleV5Assets || Object.fromEntries(Object.entries(assets).map(([name, item]) => [name, new URL(item.file, baseURL).href]));
     if (!urls['worker.js']) throw new Error('Paddle 엔진 파일을 준비하지 못했습니다. 페이지를 새로 열어 주세요.');
     const worker = new WorkerImpl(urls['worker.js']);
-    let closed = false, pending = null, sequence = 0, timer;
+    let closed = false, pending = null, sequence = 0, timer, ready;
     const notify = message => {try {onProgress?.(message);} catch {/* A status view must not strand the worker. */}};
     const terminate = (error = abortError()) => {
       if (closed) return;
@@ -67,15 +67,24 @@
       if (signal?.aborted) abort();
       const embedded=options.embedded?.() || root.PDFPaddleV5Payload?.();
       signal?.throwIfAborted();
-      await request('init', {urls, assets, ...(embedded?{embedded}:{})}, embedded?Object.values(embedded.buffers).map(bytes=>bytes.buffer):[]);
+      ready = await request('init', {urls, assets, gpu: options.gpu, ...(embedded?{embedded}:{})}, embedded?Object.values(embedded.buffers).map(bytes=>bytes.buffer):[]);
     } catch (error) {terminate(error); throw error;}
-    return {model: MODEL,
+    return {model: MODEL, backend: ready?.backend === 'webgpu' ? 'webgpu' : 'wasm',
       async recognize(canvas) {
         signal?.throwIfAborted();
         if (closed) throw abortError();
         if (!Number.isSafeInteger(canvas?.width) || !Number.isSafeInteger(canvas?.height) || canvas.width < 1 || canvas.height < 1 || canvas.width * canvas.height > 40000000) throw new Error('인식할 페이지 이미지 크기를 확인해 주세요.');
         // Match the verified trial resolution; normalized boxes retain their page positions.
         const scale = Math.min(1, 2367 / Math.max(canvas.width, canvas.height));
+        // Hand the page to the worker as an ImageBitmap: no pixel readback or
+        // 16MB copy on the main thread, and the worker scales it with the same
+        // canvas drawImage the main thread used before.
+        if (typeof root.createImageBitmap === 'function' && options.bitmap !== false) {
+          const bitmap = await root.createImageBitmap(canvas);
+          if (closed || signal?.aborted) {bitmap.close(); signal?.throwIfAborted(); throw abortError();}
+          const result = await request('recognize', {bitmap, width: Math.max(1, Math.round(canvas.width * scale)), height: Math.max(1, Math.round(canvas.height * scale)), size: 1536}, [bitmap]);
+          signal?.throwIfAborted(); return normalizeResult(result);
+        }
         let input = canvas;
         if (scale < 1) {
           input = new root.OffscreenCanvas(Math.round(canvas.width * scale), Math.round(canvas.height * scale));

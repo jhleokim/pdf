@@ -211,9 +211,11 @@ async function runOCR(sample,provider=ocrDefaultProvider(),confirmedList=null,co
   // search layer on every completed page or checkpoint validation.
   let o;try{o=readProOptions(false,[]);}catch(e){toast(e.message,true);return;}
   o={...o,stamps:[],ocr:[],number:false,watermark:''};
-  const snapshot=proFingerprint(),fresh=[],language=$('ocrLanguage').value,layout=$('ocrLayout').value,keys=list.map(p=>ocrKey(p,o));let engine=null,recognizingPage=0,position=0,reused=0,completed=0,status='',failed=false;
+  const snapshot=proFingerprint(),fresh=[],language=$('ocrLanguage').value,layout=$('ocrLayout').value,keys=list.map(p=>ocrKey(p,o));let recognizingPage=0,reused=0,restored=0,completed=0,status='',failed=false;
   const unchanged=()=>{const current=readProOptions(false,[]);return snapshot===proFingerprint()&&language===$('ocrLanguage').value&&(provider!=='tesseract'||layout===$('ocrLayout').value)&&list.every((p,i)=>keys[i]===ocrKey(p,current));};
   const remember=(p,record)=>{if(pages.includes(p)&&ocrRecordCurrent(record,p,readProOptions(false,[])))ocrCheckpoints.set(provider+':'+p.uid,record);};
+  // Each finished page is written before the next one starts, so a crash loses at most the pages in progress.
+  const keep=async(p,record)=>{try{const target=await ocrRecoveryId(p,o,provider,language,layout);if(target)await PDFOCRRecovery.put(target.id,target.file,record);}catch(_){}};
   const publish=()=>{
     const merged=new Map(ocrRecords.map(r=>[r.uid,r]));for(const r of fresh)merged.set(r.uid,r);
     const current=readProOptions(false,[]);let outdated=0;
@@ -221,7 +223,9 @@ async function runOCR(sample,provider=ocrDefaultProvider(),confirmedList=null,co
     ocrAccepted=false;renderOCRResults();toolsChanged();return outdated;
   };
   if(force)for(const p of list)ocrCheckpoints.delete(provider+':'+p.uid);
-  const update=n=>progress((position+Math.max(0,Math.min(1,n)))/list.length*95);
+  const lanes=sample?1:ocrLaneCount(provider,list.length),partial=new Array(lanes).fill(0);let finished=0,next=0,stop=null;
+  const update=(lane,n)=>{partial[lane]=Math.max(0,Math.min(1,n));progress((finished+partial.reduce((a,b)=>a+b,0))/list.length*95);};
+  const finishPage=lane=>{partial[lane]=0;finished++;progress(finished/list.length*95);};
   let workStage='',recognizedMs=0,measuredPages=0;
   const timingKey=(provider==='paddle-v5'?PADDLE_MODEL_CACHE_TAG:provider)+':'+language+':'+layout;
   const stage=(name,known=true)=>{if(workStage!==name){workStage=name;globalThis.PDFWorkProgress?.phase(name,known);}};
@@ -229,90 +233,134 @@ async function runOCR(sample,provider=ocrDefaultProvider(),confirmedList=null,co
   stage('문서 준비');
   const workController=proAbort,workSignal=workController.signal;
   $('ocrStatus').classList.remove('ocr-error');
-  try{
-    for(let i=0;i<list.length;i++){
-      checkProAbort();position=i;const p=list[i],index=pages.indexOf(p);recognizingPage=index+1;const key=ocrKey(p,o);
+  // Page reading and rendering run one at a time: PDF.js, the edit pipeline and
+  // their workers are shared. Only recognition overlaps between lanes.
+  let preparing=Promise.resolve();
+  const exclusive=fn=>{const run=preparing.then(fn);preparing=run.catch(()=>{});return run;};
+  let engineReady;const firstEngineReady=new Promise(resolve=>{engineReady=resolve;});
+  const openEngine=(lane,state)=>{
+    const recognitionSignal=proAbort.signal;
+    const onProgress=m=>{
+      if(recognitionSignal.aborted||!ocrRunning)return;
+      // Extra lanes load quietly; the first lane already reported model preparation.
+      if(lane>0&&(m.status==='loading assets'||m.status==='preparing engine'))return;
+      const where=lanes>1?`${finished+1}/${list.length}페이지 · 동시 ${lanes}쪽`:`${state.position+1}/${list.length}`;
+      if(m.status==='loading assets'){
+        stage('모델 준비');progress(m.progress*100);busy(true,m.detail||'인식 데이터를 준비하는 중…');return;
+      }
+      if(provider==='gemini'||provider==='vision'){
+        if(m.status==='retrying'){
+          stage('재시도 대기',false);busy(true,`${state.page}쪽 · ${m.retryAfter}초 후 자동 재시도 (${m.attempt}/${m.maxAttempts})`);return;
+        }
+        stage('문서 인식',state.position>0);
+        const label=m.status==='encoding page'?'전송할 이미지를 준비하는 중…':m.status==='reading result'?'인식 결과를 확인하는 중…':(provider==='vision'?'Google Vision':'Gemini')+'이 글자를 읽는 중…';
+        busy(true,`${state.page}쪽 · ${label} (${state.position+1}/${list.length})`);return;
+      }
+      if(provider==='paddle-v5'){
+        if(m.status==='preparing engine')stage('인식 엔진 준비',false);
+        const label=m.status==='recognizing text'?'Paddle 텍스트 인식 중':'Paddle 모델 준비 중';
+        const detail=m.detail&&lanes===1?' · '+String(m.detail):'';
+        busy(true,`${state.page}쪽 · ${label}${detail} (${where})`);
+        if(m.status==='recognizing text'){stage('문서 인식');update(lane,.12+Math.max(0,Math.min(1,m.progress||0))*.86);}
+        return;
+      }
+      if(m.status==='recognizing text'){
+        stage('문서 인식');
+        const n=Math.max(0,Math.min(1,m.progress||0));update(lane,.12+n*.86);
+        busy(true,lanes>1?`${state.page}쪽 글자 인식 · ${where}`:`${state.page}쪽 글자 인식 · ${state.position+1}/${list.length}페이지`);
+      }else busy(true,'텍스트 인식을 준비하는 중…');
+    };
+    return provider==='vision'?PDFVision.session(language,recognitionSignal,onProgress,true):provider==='gemini'?PDFGemini.session(language,recognitionSignal,onProgress,true):provider==='paddle-v5'?startPaddleSession(language,recognitionSignal,onProgress,layout):PDFOCR.session(language,recognitionSignal,onProgress,layout);
+  };
+  async function recognizePage(lane,state,i,getEngine){
+    work:{
+      const p=list[i],index=pages.indexOf(p);state.page=index+1;state.position=i;const key=ocrKey(p,o);
       const matches=r=>r&&r.uid===p.uid&&ocrRecordCurrent(r,p,o)&&r.source===provider&&r.language===language&&(provider!=='tesseract'||r.layout===layout)&&(r.skipped||provider!=='paddle-v5'||ocrCanEmbed(r));
       const checkpoint=ocrCheckpoints.get(provider+':'+p.uid),cached=!force&&matches(checkpoint)&&checkpoint;
-      if(cached){fresh.push({...cached,page:index+1});reused++;update(1);await idle();continue;}
-      let pdfTask,source;
+      if(cached){fresh.push({...cached,page:index+1});reused++;update(lane,1);await idle();break work;}
+      if(!force){
+        // A page finished before the tab closed or crashed. Rebuild this tab's ids and recheck it like a checkpoint.
+        const target=await ocrRecoveryId(p,o,provider,language,layout),stored=target&&await PDFOCRRecovery.get(target.id);checkProAbort();
+        const record=stored&&{...stored,uid:p.uid,key,page:index+1,privacyKey:null};
+        if(record&&matches(record)){fresh.push(record);remember(p,record);reused++;restored++;update(lane,1);await idle();break work;}
+      }
+      let pdfTask,source,canvas;
       // Include rendering and cleanup in the deadline, not just the network request.
       const pageTimer=provider==='tesseract'?null:setTimeout(()=>workController.abort(new Error((provider==='gemini'?'Gemini':provider==='vision'?'Google Vision':'Paddle')+' 페이지 처리 시간이 초과됐습니다. 완료한 결과는 유지됩니다. Tesseract로 다시 시도할 수 있습니다.')),['gemini','vision'].includes(provider)?120000:210000);
       try{
-        // Preserve the existing searchable-text skip policy without serializing/reopening the PDF.
-        // Shared PDF.js source reads can be cancelled without destroying the document being edited.
-        source=await waitForOCR(docs.get(p.docId).pdfjsDoc.getPage(p.srcIndex+1),proAbort.signal);
-        const content=await waitForOCR(source.getTextContent(),workSignal),operators=await waitForOCR(source.getOperatorList(),workSignal);
-        const imageOps=['paintImageXObject','paintInlineImageXObject','paintImageMaskXObject','paintImageXObjectRepeat','paintInlineImageXObjectGroup'].map(k=>pdfjsLib.OPS[k]);
-        const policy=PDFOCRPolicy.decide({items:[...content.items,...(p.annots||[]).filter(a=>a.shape==='text').map(a=>({str:a.text}))],hasImages:operators.fnArray.some(fn=>imageOps.includes(fn)),force:false});
-        const existing=policy.action==='skip';
-        checkProAbort();update(.05);
-        if(existing){const record={uid:p.uid,key,privacyKey:PDFPrivacy.isMasked([p])?PDFPrivacy.maskKey(p):null,page:index+1,words:[],text:'검색 가능한 텍스트가 있어 건너뛰었습니다.',skipped:true,confidence:0,source:provider,language,layout};fresh.push(record);remember(p,record);completed++;update(1);await idle();continue;}
-        busy(true,`${index+1}쪽 · 인식용 페이지 준비 중…`);
-        // Ordinary scans use the already opened PDF.js page. Edited/masked pages
-        // still use the full pipeline so cloud OCR never receives hidden pixels.
-        let page=source;
-        if(!PDFOCRPolicy.canRenderSource(p,o)){
-          const doc=await waitForOCR(buildEditedDocument([p],{signal:workSignal}),workSignal);checkProAbort();
-          const processed=await waitForOCR(PDFProPipeline.apply(doc,o,{signal:workSignal,docOptions:DOC_OPTS,pageOffset:index,pageIds:[p.uid],...(typeof deskewCallbacks==='function'?deskewCallbacks([p]):{})}),workSignal);checkProAbort();
-          pdfTask=pdfjsLib.getDocument({data:await waitForOCR(processed.doc.save(),workSignal),...DOC_OPTS});const pdf=await waitForOCR(pdfTask.promise,workSignal);page=await waitForOCR(pdf.getPage(1),workSignal);
-        }
-        const base=page.getViewport({scale:1});
-        const scale=Math.min(300/72,(provider==='paddle-v5'?2367:3400)/Math.max(base.width,base.height),Math.sqrt(9000000/(base.width*base.height))),vp=page.getViewport({scale}),canvas=document.createElement('canvas');canvas.width=Math.ceil(vp.width);canvas.height=Math.ceil(vp.height);
-        try{
+        const prepared=await exclusive(async()=>{
+          checkProAbort();
+          // Preserve the existing searchable-text skip policy without serializing/reopening the PDF.
+          // Shared PDF.js source reads can be cancelled without destroying the document being edited.
+          source=await waitForOCR(docs.get(p.docId).pdfjsDoc.getPage(p.srcIndex+1),proAbort.signal);
+          const content=await waitForOCR(source.getTextContent(),workSignal),operators=await waitForOCR(source.getOperatorList(),workSignal);
+          const imageOps=['paintImageXObject','paintInlineImageXObject','paintImageMaskXObject','paintImageXObjectRepeat','paintInlineImageXObjectGroup'].map(k=>pdfjsLib.OPS[k]);
+          const policy=PDFOCRPolicy.decide({items:[...content.items,...(p.annots||[]).filter(a=>a.shape==='text').map(a=>({str:a.text}))],hasImages:operators.fnArray.some(fn=>imageOps.includes(fn)),force:false});
+          checkProAbort();update(lane,.05);
+          if(policy.action==='skip')return {skip:true};
+          busy(true,`${index+1}쪽 · 인식용 페이지 준비 중…`);
+          // Ordinary scans use the already opened PDF.js page. Edited/masked pages
+          // still use the full pipeline so cloud OCR never receives hidden pixels.
+          let page=source;
+          if(!PDFOCRPolicy.canRenderSource(p,o)){
+            const doc=await waitForOCR(buildEditedDocument([p],{signal:workSignal}),workSignal);checkProAbort();
+            const processed=await waitForOCR(PDFProPipeline.apply(doc,o,{signal:workSignal,docOptions:DOC_OPTS,pageOffset:index,pageIds:[p.uid],...(typeof deskewCallbacks==='function'?deskewCallbacks([p]):{})}),workSignal);checkProAbort();
+            pdfTask=pdfjsLib.getDocument({data:await waitForOCR(processed.doc.save(),workSignal),...DOC_OPTS});const pdf=await waitForOCR(pdfTask.promise,workSignal);page=await waitForOCR(pdf.getPage(1),workSignal);
+          }
+          const base=page.getViewport({scale:1});
+          const scale=Math.min(300/72,(provider==='paddle-v5'?2367:3400)/Math.max(base.width,base.height),Math.sqrt(9000000/(base.width*base.height))),vp=page.getViewport({scale});canvas=document.createElement('canvas');canvas.width=Math.ceil(vp.width);canvas.height=Math.ceil(vp.height);
           const render=page.render({canvasContext:canvas.getContext('2d',{alpha:false}),viewport:vp,background:'white'}),abort=()=>render.cancel();proAbort.signal.addEventListener('abort',abort,{once:true});try{await render.promise;}finally{proAbort.signal.removeEventListener('abort',abort);}checkProAbort();
           if(policy.preserveExisting){const content=await waitForOCR(page.getTextContent(),workSignal);PDFOCRPolicy.coverExisting(canvas.getContext('2d'),content.items,vp);}
-          update(.12);
-          if(!engine){
-            const recognitionSignal=proAbort.signal;
-            const onProgress=m=>{
-              if(recognitionSignal.aborted||!ocrRunning)return;
-              if(m.status==='loading assets'){
-                stage('모델 준비');progress(m.progress*100);busy(true,m.detail||'인식 데이터를 준비하는 중…');return;
-              }
-              if(provider==='gemini'||provider==='vision'){
-                if(m.status==='retrying'){
-                  stage('재시도 대기',false);busy(true,`${recognizingPage}쪽 · ${m.retryAfter}초 후 자동 재시도 (${m.attempt}/${m.maxAttempts})`);return;
-                }
-                stage('문서 인식',position>0);
-                const label=m.status==='encoding page'?'전송할 이미지를 준비하는 중…':m.status==='reading result'?'인식 결과를 확인하는 중…':(provider==='vision'?'Google Vision':'Gemini')+'이 글자를 읽는 중…';
-                busy(true,`${recognizingPage}쪽 · ${label} (${position+1}/${list.length})`);return;
-              }
-              if(provider==='paddle-v5'){
-                if(m.status==='preparing engine')stage('인식 엔진 준비',false);
-                const label=m.status==='recognizing text'?'Paddle 텍스트 인식 중':'Paddle 모델 준비 중';
-                const detail=m.detail?' · '+String(m.detail):'';
-                busy(true,recognizingPage+'쪽 · '+label+detail+' ('+(position+1)+'/'+list.length+')');
-                if(m.status==='recognizing text'){stage('문서 인식');update(.12+Math.max(0,Math.min(1,m.progress||0))*.86);}
-                return;
-              }
-              if(m.status==='recognizing text'){
-                stage('문서 인식');
-                const n=Math.max(0,Math.min(1,m.progress||0));update(.12+n*.86);
-                busy(true,`${recognizingPage}쪽 글자 인식 · ${position+1}/${list.length}페이지`);
-              }else busy(true,'텍스트 인식을 준비하는 중…');
-            };
-            engine=provider==='vision'?await PDFVision.session(language,recognitionSignal,onProgress,true):provider==='gemini'?await PDFGemini.session(language,recognitionSignal,onProgress,true):provider==='paddle-v5'?await startPaddleSession(language,recognitionSignal,onProgress,layout):await PDFOCR.session(language,recognitionSignal,onProgress,layout);
-          }
-          stage('문서 인식',provider==='tesseract'||provider==='paddle-v5');
-          const expected=measuredPages?recognizedMs/measuredPages:globalThis.PDFWorkProgress?.previous(timingKey);
-          if(!['tesseract','paddle-v5'].includes(provider)&&expected){globalThis.PDFWorkProgress?.estimate(expected*(list.length-position));globalThis.PDFWorkProgress?.plan(position/list.length*95,(position+1)/list.length*95,expected);}
-          const recognizedAt=performance.now();
-          // Vision owns a bounded 4-minute recognition deadline including quota
-          // waits; the preparation deadline must not interrupt an allowed wait.
-          if(provider==='vision')clearTimeout(pageTimer);
-          const result=await waitForOCR(engine.recognize(canvas),workSignal);checkProAbort();
-          recognizedMs+=performance.now()-recognizedAt;measuredPages++;
-          globalThis.PDFWorkProgress?.sample(timingKey,performance.now()-recognizedAt);
-          const record={...result,source:provider,language,layout,uid:p.uid,key,page:index+1,privacyKey:PDFPrivacy.isMasked([p])?PDFPrivacy.maskKey(p):null};fresh.push(record);remember(p,record);completed++;
-        }finally{canvas.width=canvas.height=0;}
-      }finally{clearTimeout(pageTimer);if(pdfTask)await waitForOCR(pdfTask.destroy(),AbortSignal.timeout(2000)).catch(()=>{});source?.cleanup();}
-      progress((i+1)/list.length*95);await idle();
+          return {skip:false};
+        });
+        if(prepared.skip){const record={uid:p.uid,key,privacyKey:PDFPrivacy.isMasked([p])?PDFPrivacy.maskKey(p):null,page:index+1,words:[],text:'검색 가능한 텍스트가 있어 건너뛰었습니다.',skipped:true,confidence:0,source:provider,language,layout};fresh.push(record);remember(p,record);await keep(p,record);completed++;update(lane,1);await idle();break work;}
+        update(lane,.12);
+        const engine=await getEngine();checkProAbort();
+        stage('문서 인식',provider==='tesseract'||provider==='paddle-v5');
+        const expected=measuredPages?recognizedMs/measuredPages:globalThis.PDFWorkProgress?.previous(timingKey);
+        if(!['tesseract','paddle-v5'].includes(provider)&&expected){globalThis.PDFWorkProgress?.estimate(expected*(list.length-i));globalThis.PDFWorkProgress?.plan(i/list.length*95,(i+1)/list.length*95,expected);}
+        const recognizedAt=performance.now();
+        // Vision owns a bounded 4-minute recognition deadline including quota
+        // waits; the preparation deadline must not interrupt an allowed wait.
+        if(provider==='vision')clearTimeout(pageTimer);
+        const result=await waitForOCR(engine.recognize(canvas),workSignal);checkProAbort();
+        recognizedMs+=performance.now()-recognizedAt;measuredPages++;
+        globalThis.PDFWorkProgress?.sample(timingKey,performance.now()-recognizedAt);
+        const record={...result,source:provider,language,layout,uid:p.uid,key,page:index+1,privacyKey:PDFPrivacy.isMasked([p])?PDFPrivacy.maskKey(p):null};fresh.push(record);remember(p,record);await keep(p,record);completed++;
+      }finally{if(canvas)canvas.width=canvas.height=0;clearTimeout(pageTimer);if(pdfTask)await waitForOCR(pdfTask.destroy(),AbortSignal.timeout(2000)).catch(()=>{});source?.cleanup();}
+      await idle();
     }
+    finishPage(lane);
+  }
+  async function lane(id){
+    const state={page:0,position:0};let engine=null;
+    if(id>0){
+      // Extra lanes start only once the first engine works, so a model download
+      // happens once and a failing engine is reported by one lane only.
+      if(!await firstEngineReady)return;
+      try{engine=await openEngine(id,state);}catch(_){if(engine)await engine.close().catch(()=>{});return;}
+    }
+    const getEngine=async()=>{if(!engine){engine=await openEngine(id,state);engineReady(true);}return engine;};
+    try{
+      while(!stop){
+        checkProAbort();const i=next++;if(i>=list.length)break;
+        try{await recognizePage(id,state,i,getEngine);}catch(e){recognizingPage=state.page;stop??=e;}
+      }
+    }finally{
+      if(id===0)engineReady(false);
+      if(engine)await waitForOCR(engine.close(),AbortSignal.timeout(2000)).catch(()=>{});
+    }
+  }
+  try{
+    await Promise.all(Array.from({length:lanes},(_,id)=>lane(id).catch(e=>{stop??=e;})));
+    if(stop)throw stop;
+    checkProAbort();
     if(!unchanged())throw new Error('처리 중 문서 또는 설정이 바뀌었습니다. 다시 인식해 주세요.');
     const outdated=publish();
     const skipped=fresh.filter(r=>r.skipped).length;
     status=`${provider==='gemini'?'Gemini · ':provider==='paddle-v5'?'PP-OCRv5 · ':''}${fresh.length-skipped}쪽 인식${reused?' (이전 결과 '+reused+'쪽 재사용)':''} · 기존 텍스트 ${skipped}쪽 건너뜀.${outdated?' 설정이 바뀐 이전 결과 '+outdated+'쪽은 제외했습니다.':''}${ocrRecords.some(ocrCanEmbed)?' 내용을 확인한 뒤 PDF 포함을 선택하세요.':fresh.some(ocrHasText)?' 텍스트는 저장할 수 있지만 검색용 PDF에 포함할 위치 정보가 없습니다.':' 기존 검색 텍스트를 유지합니다.'}`;
+    if(restored)status+=` 이 기기에 보관한 ${restored}쪽을 이어받았습니다.`;
+    if(lanes>1)status+=` 동시에 ${lanes}쪽씩 인식했습니다.`;
   }catch(e){
     if(workSignal.aborted)e=workSignal.reason;
     failed=e.name!=='AbortError';
@@ -320,12 +368,46 @@ async function runOCR(sample,provider=ocrDefaultProvider(),confirmedList=null,co
     const message=e.name==='AbortError'?'텍스트 인식을 취소했습니다.':`${recognizingPage}쪽 · ${e.message||'텍스트 인식에 실패했습니다.'}${details.length?' ['+details.join(' · ')+']':''}`;
     let resumable=false;try{resumable=unchanged();}catch(_){}
     if(resumable&&completed)publish();
-    status=message+(resumable&&completed+reused?` 완료한 ${completed+reused}쪽은 이 탭에서 보관합니다. 다시 인식하면 완료한 페이지를 재사용합니다.`:'')+(ocrRecords.length?' 이전 인식 결과는 유지됩니다.':'');
+    const kept=typeof PDFOCRRecovery!=='undefined'&&PDFOCRRecovery.enabled()?' 이 기기에도 보관해 탭을 닫아도 이어서 인식할 수 있습니다.':'';
+    status=message+(resumable&&completed+reused?` 완료한 ${completed+reused}쪽은 이 탭에서 보관합니다. 다시 인식하면 완료한 페이지를 재사용합니다.`+kept:'')+(ocrRecords.length?' 이전 인식 결과는 유지됩니다.':'');
     if(e.retryAfter)status+=` 약 ${Math.ceil(e.retryAfter)}초 뒤 다시 시도하세요.`;
     toast(message,e.name!=='AbortError');
   }finally{
-    try{if(engine)await waitForOCR(engine.close(),AbortSignal.timeout(2000)).catch(()=>{});}finally{ocrRunning=false;if(typeof syncProcessingLocation==='function'){syncProcessingLocation();syncOCRPreparation();}finishProWork();if(status)$('ocrStatus').textContent=status;$('ocrStatus').classList.toggle('ocr-error',failed);if(failed){$('ocrSection').open=true;$('ocrStatus').scrollIntoView({block:'nearest',behavior:'smooth'});}}
+    ocrRunning=false;if(typeof syncProcessingLocation==='function'){syncProcessingLocation();syncOCRPreparation();}finishProWork();if(status)$('ocrStatus').textContent=status;$('ocrStatus').classList.toggle('ocr-error',failed);if(failed){$('ocrSection').open=true;$('ocrStatus').scrollIntoView({block:'nearest',behavior:'smooth'});}
   }
+}
+// Local engines recognize several pages at once, each in its own single-thread
+// worker. This uses more cores without SharedArrayBuffer, so it also works in
+// the standalone file and without cross-origin isolation. Every lane holds one
+// page raster and one engine; memory, not cores, is the usual limit.
+function ocrLaneCount(provider,pageCount){
+  if(!['paddle-v5','tesseract'].includes(provider)||pageCount<3)return 1;
+  const cores=Number(globalThis.navigator?.hardwareConcurrency)||1,memory=Number(globalThis.navigator?.deviceMemory)||0;
+  // deviceMemory is rounded and capped at 8 (GB); browsers without it get one lane.
+  const byMemory=memory>=8?3:memory>=4?2:1,byCores=Math.max(1,Math.floor((cores-1)/2));
+  return Math.max(1,Math.min(3,byMemory,byCores,pageCount));
+}
+// Recovery identity: the source file digest replaces this tab's page/document ids.
+async function ocrRecoveryId(p,o,provider,language,layout){
+  if(typeof PDFOCRRecovery==='undefined'||!PDFOCRRecovery.enabled()||PDFPrivacy.isMasked([p]))return null;
+  const file=await PDFOCRRecovery.fileDigest(docs.get(p.docId));if(!file)return null;
+  const parts=JSON.parse(ocrKey(p,o));parts.splice(1,2);
+  return {file,id:await PDFOCRRecovery.recordId(file,[parts,provider,language,provider==='tesseract'?layout:''])};
+}
+async function keepCorrectedOCR(p,o,record){
+  try{const target=p&&await ocrRecoveryId(p,o,record.source,record.language,record.layout);if(target)await PDFOCRRecovery.put(target.id,target.file,record);}catch(_){}
+}
+async function openFileDigests(){
+  if(typeof PDFOCRRecovery==='undefined')return [];
+  return (await Promise.all([...docs.values()].map(doc=>PDFOCRRecovery.fileDigest(doc)))).filter(Boolean);
+}
+// Called after files are opened: say so when this device kept pages from an earlier, interrupted run.
+async function announceOCRRecovery(){
+  if(typeof PDFOCRRecovery==='undefined'||!PDFOCRRecovery.enabled()||ocrRunning)return;
+  const count=await PDFOCRRecovery.countFor(await openFileDigests());
+  if(!count||ocrRunning)return;
+  const message=`이 기기에 이 문서의 인식 결과 ${count}쪽이 보관되어 있습니다. 같은 설정으로 텍스트 인식을 실행하면 완료한 페이지는 건너뛰고 이어서 진행합니다.`;
+  $('ocrStatus').textContent=message;toast(message);
 }
 function renderOCRResults(){
   const entries=activeOCREntries(),previous=ocrRecords[Number($('ocrResultPage').value)]?.uid;
@@ -370,7 +452,7 @@ $('ocrCorrect').onclick=async()=>{
       const options=readProOptions(false,[]),byUid=new Map(pages.map(p=>[p.uid,p]));
       if(ocrRecords!==original||edited.some(r=>!ocrRecordCurrent(r,byUid.get(r.uid),options)))throw new Error('문서 또는 인식 결과가 바뀌었습니다. 교정 창을 다시 열어 주세요.');
       const replacements=new Map(edited.map(record=>[record.uid,record]));ocrRecords=original.map(record=>replacements.get(record.uid)||record);
-      for(const record of edited)if(!record.skipped)ocrCheckpoints.set(record.source+':'+record.uid,record);
+      for(const record of edited)if(!record.skipped){ocrCheckpoints.set(record.source+':'+record.uid,record);void keepCorrectedOCR(byUid.get(record.uid),options,record);}
       ocrAccepted=false;const index=$('ocrResultPage').value;
       renderOCRResults();$('ocrResultPage').value=index;renderOCRText();toolsChanged();syncToolsState();
       $('ocrStatus').textContent='교정 내용을 반영했습니다. 글줄 수정은 PDF 검색 텍스트에, 표 수정은 표 복사·저장에 반영됩니다.';
@@ -380,6 +462,14 @@ $('ocrCorrect').onclick=async()=>{
 $('ocrProvider').onchange=()=>{configureLocalOCR();};
 $('ocrSample').onclick=()=>ocrDefaultProvider()==='vision'?requestVisionOCR(true):runOCR(true);$('ocrRun').onclick=()=>ocrDefaultProvider()==='vision'?requestVisionOCR(false):runOCR(false);$('ocrResultPage').onchange=renderOCRText;
 $('ocrAccept').onclick=()=>{if($('ocrAccept').disabled||!activeOCREntries().some(entry=>ocrCanEmbed(entry.record)))return;ocrAccepted=true;toolsChanged();syncToolsState();};
-$('ocrClear').onclick=()=>{ocrRecords=[];ocrCheckpoints.clear();ocrAccepted=false;renderOCRResults();toolsChanged();$('ocrStatus').textContent='인식 결과를 지웠습니다. 원본 문서는 유지됩니다.';};
+$('ocrClear').onclick=async()=>{ocrRecords=[];ocrCheckpoints.clear();ocrAccepted=false;renderOCRResults();toolsChanged();$('ocrStatus').textContent='인식 결과를 지웠습니다. 원본 문서는 유지됩니다.';
+  if(typeof PDFOCRRecovery!=='undefined'){await PDFOCRRecovery.clearFor(await openFileDigests());$('ocrStatus').textContent='인식 결과와 이 기기에 보관한 이 문서의 인식 결과를 지웠습니다. 원본 문서는 유지됩니다.';}};
+$('ocrKeep').checked=typeof PDFOCRRecovery!=='undefined'&&PDFOCRRecovery.available()&&PDFOCRRecovery.enabled();$('ocrKeepField').hidden=typeof PDFOCRRecovery==='undefined'||!PDFOCRRecovery.available();
+$('ocrKeep').onchange=async()=>{
+  const on=$('ocrKeep').checked;PDFOCRRecovery.setEnabled(on);
+  // Turning it off also removes what was kept, so nothing lingers on a shared computer.
+  if(!on){await PDFOCRRecovery.clearAll();$('ocrStatus').textContent='이 기기에 보관한 인식 결과를 모두 지웠습니다. 앞으로는 이 탭에서만 보관합니다.';}
+  else $('ocrStatus').textContent='완료한 페이지를 이 기기에 7일간 보관합니다. 탭이 닫혀도 같은 파일을 다시 열고 인식하면 이어서 진행합니다.';
+};
 $('ocrTxt').onclick=()=>toolDownload('\ufeff'+activeOCREntries().map(({record,page})=>`[${page}쪽]\n${record.text}`).join('\n\n'),'인식한 텍스트.txt','text/plain;charset=utf-8');
 configureLocalOCR();syncToolsState();

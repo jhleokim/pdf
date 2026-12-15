@@ -30,7 +30,8 @@ function historicalHash(file){
     /^markup\/([a-f0-9]{64})-(?:fontkit\.umd\.min\.js|Nanum(?:Gothic|Myeongjo)\.ttf\.zlib|Hana2-(?:Regular|Bold)\.ttf\.zlib)$/,
     /^ocr\/tesseract\/\d+\.\d+\.\d+\/([a-f0-9]{64})-(?:tesseract\.min\.js|tesseract-core-(?:relaxedsimd-)?lstm\.wasm\.js|worker\.min\.js|(?:kor|eng)\.traineddata\.gz)$/,
     /^ocr\/ppocr-v5\/(?:adapter|ort|opencv|engine|worker)-([a-f0-9]{16})\.js$/,
-    /^ocr\/ppocr-v5\/ort-wasm-simd-threaded-([a-f0-9]{16})\.(?:mjs|wasm)$/,
+    /^ocr\/ppocr-v5\/ort-wasm-simd-threaded(?:\.asyncify)?-([a-f0-9]{16})\.(?:mjs|wasm)$/,
+    /^ocr\/ppocr-v5\/ort-webgpu-([a-f0-9]{16})\.js$/,
     /^ocr\/ppocr-v5\/(?:det|rec)-([a-f0-9]{16})\.onnx$/,
     /^ocr\/ppocr-v5\/dict-([a-f0-9]{16})\.json$/
   ];

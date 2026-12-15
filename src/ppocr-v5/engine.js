@@ -18,14 +18,17 @@ function ppv5ReadingOrder(words){
  for(const span of spans){if(!remaining.has(span))continue;flush((span.box[1]+span.box[3])/2);remaining.delete(span);out.push(span);}
  flush(Infinity);return {words:out,columns:2};
 }
-async function createPPV5({asset=async name=>new Uint8Array(await(await fetch(name)).arrayBuffer()),dict,signal,onProgress=()=>{}}={}){
+async function createPPV5({asset=async name=>new Uint8Array(await(await fetch(name)).arrayBuffer()),dict,signal,onProgress=()=>{},backend='wasm'}={}){
  const check=()=>signal?.throwIfAborted();check();
  ort.env.wasm.numThreads=1;ort.env.wasm.proxy=false;
  const cvReady=cv;
  if(typeof cvReady.then==='function')await new Promise(resolve=>cvReady.then(()=>resolve()));
  else if(!cvReady.Mat)await new Promise(resolve=>cvReady.onRuntimeInitialized=resolve);
  const C=cvReady;onProgress('모델 준비');
- const det=await ort.InferenceSession.create(await asset('det.onnx'),{executionProviders:['wasm']}),rec=await ort.InferenceSession.create(await asset('rec.onnx'),{executionProviders:['wasm']});
+ // WebGPU runs the two models on the graphics card; anything it cannot place
+ // stays on WASM inside the same session. Pre/post-processing is unchanged.
+ const providers=backend==='webgpu'?['webgpu','wasm']:['wasm'],detBytes=await asset('det.onnx'),recBytes=await asset('rec.onnx');
+ const det=await ort.InferenceSession.create(detBytes,{executionProviders:providers}),rec=await ort.InferenceSession.create(recBytes,{executionProviders:providers});
  if(!dict)dict=JSON.parse(new TextDecoder().decode(await asset('dict.json')));
  const canvas=(w,h)=>new OffscreenCanvas(w,h);
  function tensor(c,kind,width=c.width){
@@ -109,6 +112,6 @@ async function createPPV5({asset=async name=>new Uint8Array(await(await fetch(na
    words.sort((a,b)=>a.index-b.index);
   }finally{src.delete();}
   const ordered=ppv5ReadingOrder(words);
-  return {words:ordered.words,text:ordered.words.map(w=>w.text).join('\n'),columns:ordered.columns,detected:found.length,elapsedMs:performance.now()-started,detectMs:detectedAt-started,width:original.width,height:original.height,detSize:[w,h],backend:'wasm-single-thread',source:'PP-OCRv5 official ONNX Korean mobile',geometry:'line quadrilateral; heuristic column order'};
+  return {words:ordered.words,text:ordered.words.map(w=>w.text).join('\n'),columns:ordered.columns,detected:found.length,elapsedMs:performance.now()-started,detectMs:detectedAt-started,width:original.width,height:original.height,detSize:[w,h],backend:backend==='webgpu'?'webgpu':'wasm-single-thread',source:'PP-OCRv5 official ONNX Korean mobile',geometry:'line quadrilateral; heuristic column order'};
  },async close(){await det.release();await rec.release();}};
 }
