@@ -8,7 +8,7 @@ function harness(specs){
   PDFWorkProgress:{start:()=>state.starts++,stop:()=>state.stops++},idle:async()=>{},isPdf:()=>true,isImage:()=>false,toast(){},
   pages:[],docs:new Map(),docSeq:0,uidSeq:0,origCount:0,SWATCH:['green'],DOC_OPTS:{},previewUid:'old',textUpdate:Promise.resolve(),finishTextEdit:()=>true,
   captureEditHistory:()=>({}),commitEditHistory:()=>state.history++,render:()=>state.renders++,showPreview(){},progress(){},
-  pdfjsLib:{getDocument(){const spec=specs.shift(),entry={destroyed:0},pdf={numPages:spec.pages||5,getPage:async i=>{await spec.onPage?.(i,c,$);if(i===spec.fail)throw Error('corrupt page');return {getViewport:()=>({width:600,height:800})};}};const task={promise:spec.reject?Promise.reject(Error('corrupt header')):Promise.resolve(pdf),destroy:async()=>{entry.destroyed++;}};state.opened.push(entry);return task;}}});
+  pdfjsLib:{getDocument(){const spec=specs.shift(),entry={destroyed:0},pdf={numPages:spec.pages||5,getMetadata:async()=>({info:{}}),getPage:async i=>{await spec.onPage?.(i,c,$);if(i===spec.fail)throw Error('corrupt page');return {getViewport:()=>({width:600,height:800})};}};const task={promise:spec.reject?Promise.reject(Error('corrupt header')):Promise.resolve(pdf),destroy:async()=>{entry.destroyed++;}};state.opened.push(entry);return task;}}});
  vm.runInContext(source.slice(source.indexOf('const busy ='),source.indexOf('const buzz =')),c);
  vm.runInContext(source.slice(source.indexOf('let importController='),source.indexOf('async function renderThumb')),c);
  const file=name=>({name,arrayBuffer:async()=>new Uint8Array(10).buffer});

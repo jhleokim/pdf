@@ -48,7 +48,7 @@
     pending={id:null,resolve:value=>finish(resolve,value),reject:error=>finish(reject,error)};
     const fail=error=>{dispose(error);finish(reject,error);};
     abort=()=>fail(signal?.reason||new DOMException('취소했습니다.','AbortError'));signal?.addEventListener('abort',abort,{once:true});
-    const stalled={placements:'이미지 배치 분석 응답이 멈췄습니다.','erase-text':'글자 고치기 처리 응답이 멈췄습니다. 문서는 저장하지 않았습니다.',flatten:'주석·양식 합치기 응답이 멈췄습니다. 문서는 저장하지 않았습니다.',rasterize:'이미지 PDF 변환 응답이 멈췄습니다. 문서는 저장하지 않았습니다.'}[operation]||'개인정보 삭제 처리 응답이 멈췄습니다. 문서는 저장하지 않았습니다.';
+    const stalled={placements:'이미지 배치 분석 응답이 멈췄습니다.','erase-text':'글자 고치기 처리 응답이 멈췄습니다. 문서는 저장하지 않았습니다.',flatten:'주석·양식 합치기 응답이 멈췄습니다. 문서는 저장하지 않았습니다.',rasterize:'이미지 PDF 변환 응답이 멈췄습니다. 문서는 저장하지 않았습니다.',unlock:'편집 제한 확인 응답이 멈췄습니다.'}[operation]||'개인정보 삭제 처리 응답이 멈췄습니다. 문서는 저장하지 않았습니다.';
     const arm=()=>{clearTimeout(timer);timer=setTimeout(()=>fail(Error(stalled)),operation==='placements'?30000:120000);};
     // Large documents may take several minutes. Bound a stalled page or engine
     // startup, rather than killing a healthy job at a fixed document deadline.
@@ -66,5 +66,5 @@
   const result=queue.catch(()=>{}).then(job);queue=result.catch(()=>{});return result;
  }
  root.PDFPrivacyNative={run,dispose,placements:(bytes,options)=>run(bytes,null,{...options,operation:'placements'}),eraseText:(bytes,rects,options)=>run(bytes,rects,{...options,operation:'erase-text'}),
-  flatten:(bytes,options)=>run(bytes,null,{...options,operation:'flatten'}),rasterize:(bytes,options)=>run(bytes,null,{...options,operation:'rasterize'})};addEventListener('pagehide',()=>dispose());
+  flatten:(bytes,options)=>run(bytes,null,{...options,operation:'flatten'}),rasterize:(bytes,options)=>run(bytes,null,{...options,operation:'rasterize'}),unlock:(bytes,options)=>run(bytes,null,{...options,operation:'unlock'})};addEventListener('pagehide',()=>dispose());
 })(globalThis);

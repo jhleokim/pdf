@@ -151,8 +151,18 @@ async function loadFiles(fileList){
         const image=!isPdf(file)&&isImage(file);
         busy(true,`${file.name} — ${image?'사진을 페이지로 변환 중…':'여는 중…'}`);await idle();
         const raw=image?await imageToPdfBytes(file):new Uint8Array(await file.arrayBuffer());signal.throwIfAborted();
-        const libBytes=raw.slice(0);
+        let libBytes=raw.slice(0);
         loading=pdfjsLib.getDocument({data:raw,...DOC_OPTS});signal.addEventListener('abort',abort,{once:true});pdf=await loading.promise;
+        // An owner password restricts editing but does not ask to open. pdf.js shows such a
+        // file, while pdf-lib refuses to load it for saving: keep an unencrypted copy.
+        const restricted=!image&&!!(await pdf.getMetadata().catch(()=>null))?.info?.EncryptFilterName;
+        if(restricted){
+          signal.throwIfAborted();busy(true,`${file.name} — 편집 제한을 확인하는 중…`);
+          try{
+            const plain=await PDFPrivacyNative.unlock(libBytes,{signal});if(plain.pages!==pdf.numPages)throw Error('page count changed');
+            libBytes=plain.bytes;
+          }catch(e){signal.throwIfAborted();throw Object.assign(Error(e.message),{code:'RESTRICTED'});}
+        }
         const entries=[];
         for(let i=1;i<=pdf.numPages;i++){
           signal.throwIfAborted();const sourcePage=await pdf.getPage(i),size=sourcePage.getViewport({scale:1});
@@ -164,12 +174,13 @@ async function loadFiles(fileList){
         // Commit a complete readable file; cancellation or a corrupt later
         // page must not leave a silently truncated document in the workspace.
         const docId='d'+(++docSeq);
-        docs.set(docId,{name:file.name,libBytes,pdfjsDoc:pdf,kind:image?'image':'pdf',color:SWATCH[(docSeq-1)%SWATCH.length],count:pdf.numPages});
+        docs.set(docId,{name:file.name,libBytes,pdfjsDoc:pdf,kind:image?'image':'pdf',color:SWATCH[(docSeq-1)%SWATCH.length],count:pdf.numPages,restricted});
         for(const p of entries){p.docId=docId;pages.push(p);}origCount+=entries.length;committed=true;
+        if(restricted)toast(`${file.name} — 편집 제한이 걸린 문서입니다. 편집할 수 있지만 저장한 파일에는 제한이 남지 않습니다`);
       }catch(e){
         if(signal.aborted)break;
         console.error(e);const m=e?.message||'';
-        const msg=/password/i.test(m)?'암호가 설정된 파일입니다':/디코딩/.test(m)?'이미지를 읽을 수 없습니다':'손상되었거나 읽을 수 없는 파일입니다';
+        const msg=e?.code==='RESTRICTED'?'편집 제한이 걸린 문서를 저장할 수 있게 준비하지 못했습니다. 연결을 확인하고 다시 열어 주세요':/password/i.test(m)?'암호가 설정된 파일입니다':/디코딩/.test(m)?'이미지를 읽을 수 없습니다':'손상되었거나 읽을 수 없는 파일입니다';
         toast(`${file.name} — ${msg}`,true);
       }finally{
         signal.removeEventListener('abort',abort);if(!committed)await loading?.destroy().catch(()=>{});

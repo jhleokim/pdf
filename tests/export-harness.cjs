@@ -14,17 +14,22 @@ function createExport(){
  for(const marker of ['sourceMappingURL=pdf-lib.min.js.map','pdfjs-dist/build/pdf"]','pdfjs-dist/build/pdf.worker'])run(scripts.find(s=>s.includes(marker)),marker);
  // Arrays cross into the page realm the way structured clone delivers them.
  const plain=value=>JSON.parse(JSON.stringify(value));
- context.nativeCall=async(operation,bytes,masks)=>(await native)[operation]({bytes:new Uint8Array(bytes),masks:masks&&plain(masks)});
- run(`const PDFPrivacyNative={run:async(bytes,masks)=>{const result=await nativeCall('process',bytes,masks);return {...result,bytes:new Uint8Array(result.bytes)};}};globalThis.PDFPrivacyNative=PDFPrivacyNative;
+ context.nativeCalls=[];
+ context.nativeCall=async(operation,bytes,masks)=>{context.nativeCalls.push(operation);if(context.nativeFailure)throw context.nativeFailure;return (await native)[operation]({bytes:new Uint8Array(bytes),masks:masks&&plain(masks)});};
+ run(`const nativeRun=async(operation,bytes,masks)=>{const result=await nativeCall(operation,bytes,masks);return {...result,bytes:new Uint8Array(result.bytes)};};
+  const PDFPrivacyNative={run:(bytes,masks)=>nativeRun('process',bytes,masks),unlock:bytes=>nativeRun('unlock',bytes)};globalThis.PDFPrivacyNative=PDFPrivacyNative;
   const {PDFDocument,degrees,rgb,pushGraphicsState,popGraphicsState,setGraphicsState,concatTransformationMatrix,moveTo,appendBezierCurve,closePath,fillAndStroke,stroke:opStroke,setLineWidth,setStrokingColor,setFillingColor,setDashPattern}=PDFLib;
   const docs=new Map(),stamps=new Map(),idle=()=>new Promise(resolve=>setTimeout(resolve,0)),clamp=(v,a,b)=>Math.max(a,Math.min(b,v)),highlightStyle={color:'#f4d35e',opacity:.35};
   let pages=[],previewUid=null,annoUidSeq=0,selAnno=null,origCount=0;
+  // Only what loadFiles() touches of the page.
+  const toasts=[],toast=(message,isErr)=>toasts.push([message,!!isErr]),node={},$=()=>node,busy=()=>{},progress=()=>{},SWATCH=['#000'],DOC_OPTS={isEvalSupported:false,disableFontFace:true,verbosity:0};
+  const isImage=file=>file.type.startsWith('image/'),isPdf=file=>file.type==='application/pdf';let docSeq=0,uidSeq=0;
   const document={body:{classList:{contains:()=>false}}},render=()=>{for(const p of pages)p.el={classList:{add(){}}};},showPreview=()=>{},syncCounts=()=>{},syncHistoryControls=()=>{},selected=()=>[];
-  Object.assign(globalThis,{docs,stamps});`,'export-harness');
+  Object.assign(globalThis,{docs,stamps,toasts});`,'export-harness');
  for(const file of ['src/privacy-export.js','src/markup-arrow.js','src/line-edit.js'])run(read(file),file);
  run(cut(read('src/edit-history.js'),'class EditHistoryStack','function deferHistoryEdit'),'edit-history.js');
  run(cut(read('src/markup-highlight.js'),'function bakeHighlight(','syncHighlightControls();'),'markup-highlight.js');
- run(cut(editor,'async function toPngBytes(','let importController='),'editor.js');
+ run(cut(editor,'async function toPngBytes(','async function renderThumb('),'editor.js');
  run(cut(editor,'function hexToRgb(','// 사진 주석은'),'editor.js');
  run(cut(editor,'function rotate(list, deg)','/* ── 순서 변경'),'editor.js');
  run(cut(editor,'async function embedStamp(','function downloadPdf('),'editor.js');
@@ -37,6 +42,11 @@ function createExport(){
    const libBytes=this.bytes(bytes),pdf=await context.pdfjsLib.getDocument({data:libBytes.slice(),isEvalSupported:false,disableFontFace:true,verbosity:0}).promise;
    context.docs.set(id,{name:id+'.pdf',libBytes,pdfjsDoc:pdf,kind,count:pdf.numPages});
    return Array.from({length:pdf.numPages},(_,i)=>({uid:id+i,docId:id,srcIndex:i,rotation:0,annots:[],el:{classList:{add(){}}}}));
+  },
+  // Opens files through the import code of the page and returns the resulting pages.
+  async load(...files){
+   const make=run('(name,type,bytes)=>({name,type,arrayBuffer:async()=>bytes.slice().buffer})');
+   await run('files=>loadFiles(Array.from(files))')(files.map(([name,type,bytes])=>make(name,type,this.bytes(bytes))));return Array.from(run('pages'));
   },
   setPages(list){run('list=>{pages=Array.from(list);}')(list);},
   rotate(list,deg){this.setPages(list);run('rotate')(list,deg);},

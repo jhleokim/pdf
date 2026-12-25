@@ -187,6 +187,17 @@ export async function flatten(data,progress=()=>{}){
   }finally{doc.destroy();M.emptyStore();}
 }
 
+// Copy of a PDF that opens without a password but restricts editing. pdf-lib cannot
+// load encrypted files. Keeping the document ID makes the copy the same every time.
+export async function unlock(data){
+  const doc=openForSave(data.bytes);
+  try{
+    if(doc.needsPassword())throw Error('암호가 설정된 파일입니다');
+    const pages=doc.countPages(),out=doc.saveToBuffer('encrypt=none,garbage=1,regenerate-id=no');
+    try{return {bytes:out.asUint8Array().slice(),pages};}finally{out.destroy();}
+  }finally{doc.destroy();M.emptyStore();}
+}
+
 // Save as image PDF: every page becomes one JPEG. The page's existing text
 // (including invisible OCR text) is returned with its geometry so the caller
 // can lay it back as invisible text; the result stays searchable.
@@ -243,7 +254,7 @@ export async function rasterize(data,progress=()=>{}){
 if(typeof WorkerGlobalScope!=='undefined'){
   self.onmessage=async({data})=>{
     try{const progress=(done,total)=>postMessage({id:data.id,done,total});
-      const op=data.operation,result=op==='placements'?await imagePlacements(data.bytes,progress):op==='erase-text'?await eraseText(data,progress):op==='flatten'?await flatten(data,progress):op==='rasterize'?await rasterize(data,progress):await process(data,progress);
+      const op=data.operation,result=op==='placements'?await imagePlacements(data.bytes,progress):op==='erase-text'?await eraseText(data,progress):op==='flatten'?await flatten(data,progress):op==='rasterize'?await rasterize(data,progress):op==='unlock'?await unlock(data):await process(data,progress);
       postMessage({id:data.id,result},result.bytes?[result.bytes.buffer]:result.pages?result.pages.map(p=>p.jpeg.buffer):[]);}
     catch(e){postMessage({id:data.id,error:e.message||String(e)});}
   };

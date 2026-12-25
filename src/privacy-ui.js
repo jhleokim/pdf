@@ -12,7 +12,7 @@ async function documentPreflight(list=pages){
   }
   const combined=reports.reduce((a,r)=>{for(const k of ['signatures','forms','bookmarks','attachments','actions'])a[k]=(a[k]||0)+r[k];return a;},{});
   const same=list.length&&list.every(p=>p.docId===list[0].docId),source=same&&docs.get(list[0].docId);
-  return PDFDocumentIntegrity.warnings(combined,{redacted:PDFPrivacy.isMasked(list),restructured:!same||list.length!==source.count||new Set(list.map(p=>p.srcIndex)).size!==source.count});
+  return PDFDocumentIntegrity.warnings(combined,{redacted:PDFPrivacy.isMasked(list),restricted:list.some(p=>docs.get(p.docId)?.restricted),restructured:!same||list.length!==source.count||new Set(list.map(p=>p.srcIndex)).size!==source.count});
 }
 async function confirmDocumentExport(list=pages){
   if(documentConfirmationPending)return false;

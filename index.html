@@ -2340,8 +2340,18 @@ async function loadFiles(fileList){
         const image=!isPdf(file)&&isImage(file);
         busy(true,`${file.name} — ${image?'사진을 페이지로 변환 중…':'여는 중…'}`);await idle();
         const raw=image?await imageToPdfBytes(file):new Uint8Array(await file.arrayBuffer());signal.throwIfAborted();
-        const libBytes=raw.slice(0);
+        let libBytes=raw.slice(0);
         loading=pdfjsLib.getDocument({data:raw,...DOC_OPTS});signal.addEventListener('abort',abort,{once:true});pdf=await loading.promise;
+        // An owner password restricts editing but does not ask to open. pdf.js shows such a
+        // file, while pdf-lib refuses to load it for saving: keep an unencrypted copy.
+        const restricted=!image&&!!(await pdf.getMetadata().catch(()=>null))?.info?.EncryptFilterName;
+        if(restricted){
+          signal.throwIfAborted();busy(true,`${file.name} — 편집 제한을 확인하는 중…`);
+          try{
+            const plain=await PDFPrivacyNative.unlock(libBytes,{signal});if(plain.pages!==pdf.numPages)throw Error('page count changed');
+            libBytes=plain.bytes;
+          }catch(e){signal.throwIfAborted();throw Object.assign(Error(e.message),{code:'RESTRICTED'});}
+        }
         const entries=[];
         for(let i=1;i<=pdf.numPages;i++){
           signal.throwIfAborted();const sourcePage=await pdf.getPage(i),size=sourcePage.getViewport({scale:1});
@@ -2353,12 +2363,13 @@ async function loadFiles(fileList){
         // Commit a complete readable file; cancellation or a corrupt later
         // page must not leave a silently truncated document in the workspace.
         const docId='d'+(++docSeq);
-        docs.set(docId,{name:file.name,libBytes,pdfjsDoc:pdf,kind:image?'image':'pdf',color:SWATCH[(docSeq-1)%SWATCH.length],count:pdf.numPages});
+        docs.set(docId,{name:file.name,libBytes,pdfjsDoc:pdf,kind:image?'image':'pdf',color:SWATCH[(docSeq-1)%SWATCH.length],count:pdf.numPages,restricted});
         for(const p of entries){p.docId=docId;pages.push(p);}origCount+=entries.length;committed=true;
+        if(restricted)toast(`${file.name} — 편집 제한이 걸린 문서입니다. 편집할 수 있지만 저장한 파일에는 제한이 남지 않습니다`);
       }catch(e){
         if(signal.aborted)break;
         console.error(e);const m=e?.message||'';
-        const msg=/password/i.test(m)?'암호가 설정된 파일입니다':/디코딩/.test(m)?'이미지를 읽을 수 없습니다':'손상되었거나 읽을 수 없는 파일입니다';
+        const msg=e?.code==='RESTRICTED'?'편집 제한이 걸린 문서를 저장할 수 있게 준비하지 못했습니다. 연결을 확인하고 다시 열어 주세요':/password/i.test(m)?'암호가 설정된 파일입니다':/디코딩/.test(m)?'이미지를 읽을 수 없습니다':'손상되었거나 읽을 수 없는 파일입니다';
         toast(`${file.name} — ${msg}`,true);
       }finally{
         signal.removeEventListener('abort',abort);if(!committed)await loading?.destroy().catch(()=>{});
@@ -12503,7 +12514,7 @@ Copyright (c) Microsoft Corporation. All rights reserved.
 </script>
 <!-- ocr-table-worker-source:end -->
 <!-- privacy-assets:start -->
-<script>globalThis.PDFPrivacyAssets={"worker":{"url":"/privacy/73281eae8d1b1074850ee097160111a9e410fde21124a55eb48b14997a0353ce.zlib","sha256":"73281eae8d1b1074850ee097160111a9e410fde21124a55eb48b14997a0353ce","bytes":28824},"wasm":{"url":"/privacy/32050f81d0fe9f27482334f2bc3b7f7f7fdeb5e229a07c219fa41ca1d6f65a2e.zlib","sha256":"32050f81d0fe9f27482334f2bc3b7f7f7fdeb5e229a07c219fa41ca1d6f65a2e","bytes":4750395}}</script>
+<script>globalThis.PDFPrivacyAssets={"worker":{"url":"/privacy/bce4119e9bc5fb3623c9109669a2e53cb7ea13279998d51bbf7604fa1ac21969.zlib","sha256":"bce4119e9bc5fb3623c9109669a2e53cb7ea13279998d51bbf7604fa1ac21969","bytes":28939},"wasm":{"url":"/privacy/32050f81d0fe9f27482334f2bc3b7f7f7fdeb5e229a07c219fa41ca1d6f65a2e.zlib","sha256":"32050f81d0fe9f27482334f2bc3b7f7f7fdeb5e229a07c219fa41ca1d6f65a2e","bytes":4750395}}</script>
 
 <!-- privacy-assets:end -->
 <!-- app-license:start -->
@@ -13283,9 +13294,10 @@ function observeThumbnail(p){
     visit(doc.catalog);report.metadata=doc.catalog.has(N('Metadata'))||!!doc.context.trailerInfo.Info;
     return report;
   }
-  function warnings(report,{restructured=false,redacted=false}={}){
+  function warnings(report,{restructured=false,redacted=false,restricted=false}={}){
     const result=[];
     if(report.signatures)result.push('전자서명이 포함되어 있습니다. 편집본은 기존 서명의 유효성을 유지하지 못합니다. 원본을 별도로 보관하세요.');
+    if(restricted)result.push('편집·복사·인쇄를 제한한 문서(소유자 암호)가 포함되어 있습니다. 편집본에는 이 제한과 암호화가 남지 않습니다. 외부에 보내도 되는 문서인지 확인하세요.');
     if(restructured&&(report.forms||report.bookmarks))result.push('페이지 삭제·병합 시 입력 양식 또는 북마크가 유지되지 않을 수 있습니다. 저장 후 확인하세요.');
     if(redacted)result.push('가린 영역의 글자·이미지를 삭제하고 나머지 검색 텍스트를 유지합니다. 겹친 벡터 도형은 객체 단위로 제거될 수 있습니다. 입력 양식은 일반 문서 내용으로 바뀌며, 링크·북마크·첨부파일·원본 메타데이터는 제거됩니다.');
     return result;
@@ -13345,7 +13357,7 @@ function observeThumbnail(p){
     pending={id:null,resolve:value=>finish(resolve,value),reject:error=>finish(reject,error)};
     const fail=error=>{dispose(error);finish(reject,error);};
     abort=()=>fail(signal?.reason||new DOMException('취소했습니다.','AbortError'));signal?.addEventListener('abort',abort,{once:true});
-    const stalled={placements:'이미지 배치 분석 응답이 멈췄습니다.','erase-text':'글자 고치기 처리 응답이 멈췄습니다. 문서는 저장하지 않았습니다.',flatten:'주석·양식 합치기 응답이 멈췄습니다. 문서는 저장하지 않았습니다.',rasterize:'이미지 PDF 변환 응답이 멈췄습니다. 문서는 저장하지 않았습니다.'}[operation]||'개인정보 삭제 처리 응답이 멈췄습니다. 문서는 저장하지 않았습니다.';
+    const stalled={placements:'이미지 배치 분석 응답이 멈췄습니다.','erase-text':'글자 고치기 처리 응답이 멈췄습니다. 문서는 저장하지 않았습니다.',flatten:'주석·양식 합치기 응답이 멈췄습니다. 문서는 저장하지 않았습니다.',rasterize:'이미지 PDF 변환 응답이 멈췄습니다. 문서는 저장하지 않았습니다.',unlock:'편집 제한 확인 응답이 멈췄습니다.'}[operation]||'개인정보 삭제 처리 응답이 멈췄습니다. 문서는 저장하지 않았습니다.';
     const arm=()=>{clearTimeout(timer);timer=setTimeout(()=>fail(Error(stalled)),operation==='placements'?30000:120000);};
     // Large documents may take several minutes. Bound a stalled page or engine
     // startup, rather than killing a healthy job at a fixed document deadline.
@@ -13363,7 +13375,7 @@ function observeThumbnail(p){
   const result=queue.catch(()=>{}).then(job);queue=result.catch(()=>{});return result;
  }
  root.PDFPrivacyNative={run,dispose,placements:(bytes,options)=>run(bytes,null,{...options,operation:'placements'}),eraseText:(bytes,rects,options)=>run(bytes,rects,{...options,operation:'erase-text'}),
-  flatten:(bytes,options)=>run(bytes,null,{...options,operation:'flatten'}),rasterize:(bytes,options)=>run(bytes,null,{...options,operation:'rasterize'})};addEventListener('pagehide',()=>dispose());
+  flatten:(bytes,options)=>run(bytes,null,{...options,operation:'flatten'}),rasterize:(bytes,options)=>run(bytes,null,{...options,operation:'rasterize'}),unlock:(bytes,options)=>run(bytes,null,{...options,operation:'unlock'})};addEventListener('pagehide',()=>dispose());
 })(globalThis);
 </script>
 <script id="privacy-export">
@@ -19090,7 +19102,7 @@ async function documentPreflight(list=pages){
   }
   const combined=reports.reduce((a,r)=>{for(const k of ['signatures','forms','bookmarks','attachments','actions'])a[k]=(a[k]||0)+r[k];return a;},{});
   const same=list.length&&list.every(p=>p.docId===list[0].docId),source=same&&docs.get(list[0].docId);
-  return PDFDocumentIntegrity.warnings(combined,{redacted:PDFPrivacy.isMasked(list),restructured:!same||list.length!==source.count||new Set(list.map(p=>p.srcIndex)).size!==source.count});
+  return PDFDocumentIntegrity.warnings(combined,{redacted:PDFPrivacy.isMasked(list),restricted:list.some(p=>docs.get(p.docId)?.restricted),restructured:!same||list.length!==source.count||new Set(list.map(p=>p.srcIndex)).size!==source.count});
 }
 async function confirmDocumentExport(list=pages){
   if(documentConfirmationPending)return false;
