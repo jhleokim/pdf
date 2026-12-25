@@ -22,7 +22,7 @@ function createExport(){
   const docs=new Map(),stamps=new Map(),idle=()=>new Promise(resolve=>setTimeout(resolve,0)),clamp=(v,a,b)=>Math.max(a,Math.min(b,v)),highlightStyle={color:'#f4d35e',opacity:.35};
   let pages=[],previewUid=null,annoUidSeq=0,selAnno=null,origCount=0;
   // Only what loadFiles() touches of the page.
-  const toasts=[],toast=(message,isErr)=>toasts.push([message,!!isErr]),node={},$=()=>node,busy=()=>{},progress=()=>{},SWATCH=['#000'],DOC_OPTS={isEvalSupported:false,disableFontFace:true,verbosity:0};
+  const toasts=[],toast=(message,isErr)=>toasts.push([message,!!isErr]),nodes={},$=id=>nodes[id]||={style:{},addEventListener(){},setAttribute(){},setSelectionRange(){},focus(){}},busy=()=>{},progress=()=>{},SWATCH=['#000'],DOC_OPTS={isEvalSupported:false,disableFontFace:true,verbosity:0};
   const isImage=file=>file.type.startsWith('image/'),isPdf=file=>file.type==='application/pdf';let docSeq=0,uidSeq=0,stampSeq=0,pendingStamp=null;
   const document={body:{classList:{contains:()=>false}}},render=()=>{for(const p of pages)p.el={classList:{add(){}}};},showPreview=()=>{},syncCounts=()=>{},syncHistoryControls=()=>{},selected=()=>[];
   Object.assign(globalThis,{docs,stamps,toasts});`,'export-harness');
@@ -52,7 +52,27 @@ function createExport(){
  // Pastes a picture through the photo button. A browser reports the upright size.
   async paste(name,type,bytes,[naturalWidth,naturalHeight]){
    Object.assign(context,{Image:class{set src(_){Object.assign(this,{naturalWidth,naturalHeight});queueMicrotask(()=>this.onload());}},openStampPicker(){},setTool(){}});
-   await run('(name,type,bytes)=>node.onchange({target:{files:[{name,type,arrayBuffer:async()=>bytes.slice().buffer}]}})')(name,type,this.bytes(bytes));return Array.from(context.stamps.keys()).at(-1);
+   await run('(name,type,bytes)=>$("stampInput").onchange({target:{files:[{name,type,arrayBuffer:async()=>bytes.slice().buffer}]}})')(name,type,this.bytes(bytes));return Array.from(context.stamps.keys()).at(-1);
+  },
+  // Adds the text tool with its real layout, edit and undo code. The font is a stand-in
+  // with fixed widths, because loading the shipped one needs a browser.
+  textTool(){
+   run(read('src/markup-text.js'),'markup-text.js');
+   run(`const glyph=code=>({advanceWidth:code>255?1000:500});
+    PDFMarkupText.load=async()=>({font:{unitsPerEm:1000,ascent:800,descent:-200,hasGlyphForCodePoint:()=>true,glyphForCodePoint:glyph,layout:text=>({glyphs:[...text].map(ch=>glyph(ch.codePointAt(0)))})}});
+    const annoStyle={tool:'none'},curAnnots=()=>pages.find(p=>p.uid===previewUid)?.annots||[],renderAnnots=()=>{},setTool=()=>{},isMobile=()=>false,textComposing=false;`,'text-tool');
+   run(cut(read('src/markup-editor.js'),'const textStyle=','let textInputEdit=null'),'markup-editor.js');
+   const history=read('src/edit-history.js');run(cut(history,'function deferHistoryEdit(','function syncHistoryControls('),'edit-history.js');run(cut(history,'async function restoreTextHistory(','async function restoreDocumentHistory('),'edit-history.js');
+   const show=page=>{this.setPages([page]);run('uid=>{previewUid=uid;}')(page.uid);};
+   return {
+    async write(page,point,text,style={}){show(page);await run('(point,text,style)=>{Object.assign(textStyle,style);selAnno=null;return openTextEditor(point).then(()=>queueTextChange({text}));}')(point,text,style);if(!run('finishTextEdit(true)'))throw Error('The text was not applied');return page.annots.at(-1);},
+    // Double-click, type each value in turn, then apply or cancel. null is Ctrl+Z.
+    async edit(page,a,values,apply=true){
+     show(page);await run('a=>{selAnno=a.id;return openTextEditor(null,a);}')(a);
+     for(const text of values)await run('text=>text===null?restoreTextHistory(false,textEditing):queueTextChange({text})')(text);
+     if(!run('apply=>finishTextEdit(apply)')(apply))throw Error('The edit was not finished');
+    }
+   };
   },
   setPages(list){run('list=>{pages=Array.from(list);}')(list);},
   rotate(list,deg){this.setPages(list);run('rotate')(list,deg);},

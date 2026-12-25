@@ -85,6 +85,72 @@ test('typed text stays upright and undistorted while its centre follows the cont
  const long={uid:'l',docId:'d',srcIndex:0,rotation:0,annots:[{...clone(text),pageWidth:500,pageHeight:300,maxWidth:360}]};h.rotate([long],90);assert.equal(long.annots[0].maxWidth,284);
 });
 
+// Text typed on a blank page the way the text tool writes it, at a point of the page.
+const LINE='서울특별시 중구 세종대로 110, 3층 총무팀',SIGN='위 내용이 사실과 다름없음을 확인하고 서명합니다. 문의: 총무팀 02-000-0000';
+async function textPage(size=[595.28,841.89]){
+ const h=createExport(),tool=h.textTool(),doc=await h.P.PDFDocument.create();doc.addPage(h.size(...size));
+ const [page]=await h.open('blank',await doc.save()),[W,H]=size;
+ return {h,tool,page,W,H,write:(text,x,y,fontSize)=>tool.write(page,{x:x/W,y:y/H},text,{fontSize}),turn:(...angles)=>angles.forEach(angle=>h.rotate([page],angle))};
+}
+const place=a=>[a.nx*a.pageWidth,a.ny*a.pageHeight],middle=a=>[a.nx+a.nw/2,a.ny+a.nh/2],closeTo=(a,b,message)=>a.forEach((v,i)=>assert.ok(Math.abs(v-b[i])<1e-6,`${message}: ${a} ≠ ${b}`));
+const CIRCLES=[[90,90,90,90],[-90,-90,-90,-90],[90,-90],[-90,90],[180,180],[90,180,90],[270,270,180]];
+
+test('typed text is exactly back in place when the page is turned back, also next to the page edge',async()=>{
+ for(const size of [[595.28,841.89],[841.89,595.28],[300,300]]){
+  const {page,W,H,write,turn}=await textPage(size);
+  await write(LINE,40,40,12);await write('2026년 12월 25일 접수 완료',W-215,20,14);await write(SIGN,60,H-62,14);await write('홍길동',W/2,H/2,14);
+  // The widest text a page takes is wider than the page is once it is turned.
+  await write('가'.repeat(80),3,H/2,20);
+  // A drag may leave a text partly outside the paper.
+  (await write(LINE,40,100,12)).nx=-.03;
+  const before=clone(page.annots);
+  for(const angles of CIRCLES){
+   turn(...angles);assert.equal(page.rotation%360,0);assert.deepEqual(clone(page.annots),before,`${size}, turned ${angles}`);
+  }
+  // A quarter turn twice is a half turn: a text never drifts away step by step.
+  turn(90,90);const steps=page.annots.map(place);turn(180,180);assert.deepEqual(page.annots.map(place),steps);
+  for(const a of page.annots)assert.ok(a.nx>=0&&a.ny>=0&&a.nx+a.nw<=1+1e-9&&a.ny+a.nh<=1+1e-9);
+ }
+});
+
+test('text moved on a turned page follows its new place and keeps its size and wrap width',async()=>{
+ const {page,write,turn}=await textPage([841.89,595.28]),a=await write('가'.repeat(80),3,30,20),{maxWidth}=a,size=[a.nw*841.89,a.nh*595.28];
+ turn(90);assert.ok(a.nw*595.28<size[0]-1,'shrunk to the narrow page');assert.ok(a.maxWidth<maxWidth);
+ a.ny=.6;const moved=clone(page.annots),[mx,my]=middle(a);                    // what a drag writes
+ for(const angles of CIRCLES){turn(...angles);const back=clone(page.annots);delete back[0].turned;const was=clone(moved);delete was[0].turned;assert.deepEqual(back,was,`turned ${angles}`);}
+ turn(-90);closeTo([a.nw*a.pageWidth,a.nh*a.pageHeight],size,'full size');assert.equal(a.maxWidth,maxWidth);
+ const [cx,cy]=middle(a),half=a.nw/2;closeTo([cy],[1-mx],'height on the page');closeTo([cx],[Math.min(1-half,Math.max(half,my))],'distance from the edge');
+});
+
+test('text edited on a turned page is back at its corner, and stays exactly as edited on the turned page',async()=>{
+ const {h,tool,page,W,H,write,turn}=await textPage(),a=await write(LINE,40,40,12),{maxWidth}=a;
+ const same=(value,expected,message)=>{const [x,y]=[value,expected].map(v=>{const c=clone(v);for(const item of c)delete item.turned;return c;});assert.deepEqual(x,y,message);};
+ for(const angle of TURNS){
+  turn(angle);await tool.edit(page,a,[LINE+' 귀하']);const edited=clone(page.annots);
+  for(const angles of CIRCLES){turn(...angles);same(page.annots,edited,`${angle}° then ${angles}`);}
+  turn(-angle);closeTo(place(a),[40,40],`edited at ${angle}°`);assert.equal(a.maxWidth,maxWidth);
+  closeTo([a.nw*W,a.nh*H],[a.textLayout.width,a.textLayout.height],'natural size');
+  await tool.edit(page,a,[LINE]);
+ }
+ // Growing at the edge pushes a text away from it. Undo while typing and shortening take that back.
+ for(const values of [[LINE.repeat(3),LINE],[LINE.repeat(3),null],[LINE.repeat(3),LINE+'!']]){turn(90);await tool.edit(page,a,values);turn(-90);closeTo(place(a),[40,40],'after '+values.length+' changes');await tool.edit(page,a,[LINE]);}
+ // Cancelling an edit changes nothing.
+ const before=clone(page.annots);turn(90);const turned=clone(page.annots);await tool.edit(page,a,[LINE.repeat(2)],false);same(page.annots,turned);turn(-90);same(page.annots,before);
+ // Edited at two angles, then at home: every angle shows the same, latest text inside the page.
+ turn(90);await tool.edit(page,a,['가나다']);turn(90);await tool.edit(page,a,[LINE+LINE]);const last=clone(page.annots);turn(180);closeTo(place(a),[40,40],'edited twice');turn(180);same(page.annots,last);
+});
+
+test('undo and redo between turns lead to the same places as before',async()=>{
+ const {h,tool,page,write,turn}=await textPage(),a=await write(LINE,40,40,12);await write(SIGN,60,780,14);h.run('editHistory.clear()');
+ const states=[clone(page.annots)],angles=[0],step=()=>{states.push(clone(page.annots));angles.push(page.rotation);};
+ turn(90);step();await tool.edit(page,a,[LINE+' 귀하']);step();turn(90);step();turn(180);step();
+ // What restoreDocumentHistory() puts back.
+ const go=redo=>{const row=h.run('redo=>editHistory.take(redo)')(redo).state.rows[0];page.rotation=row.rotation;page.annots=structuredClone(clone(row.annots));};
+ for(let i=states.length-2;i>=0;i--){go(false);assert.deepEqual([page.rotation,clone(page.annots)],[angles[i],states[i]],'undo to '+i);}
+ for(let i=1;i<states.length;i++){go(true);assert.deepEqual([page.rotation,clone(page.annots)],[angles[i],states[i]],'redo to '+i);}
+ go(false);turn(180);assert.deepEqual(clone(page.annots),states.at(-1),'turned again after an undo');
+});
+
 test('corrected PDF lines keep their source coordinates; undo and redo restore marks with the page angle',()=>{
  const h=createExport(),line={id:'l',shape:'text',nx:.1,ny:.2,nw:.3,nh:.04,pageWidth:300,pageHeight:500,lineEdit:{v:1,erase:[.1,.2,.3,.04]}};
  const page={uid:'p',docId:'d',srcIndex:0,rotation:0,annots:[clone(line),clone({id:'m',...shapes.redaction}),clone({id:'q',...shapes['text highlight']}),clone({id:'i',...shapes.image})]},other={uid:'o',docId:'d',srcIndex:1,rotation:0,annots:[clone(shapes.redaction)]};

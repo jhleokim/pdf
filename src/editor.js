@@ -881,30 +881,59 @@ function rotate(list, deg){
 }
 // Markup is stored in normalized display coordinates, so it has to turn with the
 // page. A mask left behind would keep the original text in the saved file.
+const turnBox = (turn,x,y,w,h) => turn === 90 ? [1-y-h,x,h,w] : turn === 180 ? [1-x-w,1-y-h,w,h] : [y,1-x-w,h,w];
 function turnMarkup(a, turn){
   if(!turn || a.lineEdit) return;            // corrected lines use the source orientation
-  const box = (x,y,w,h) => turn === 90 ? [1-y-h,x,h,w] : turn === 180 ? [1-x-w,1-y-h,w,h] : [y,1-x-w,h,w];
-  const swapPaper = () => { if(turn !== 180 && a.pageHeight) [a.pageWidth,a.pageHeight] = [a.pageHeight,a.pageWidth]; };
-  if(a.shape === 'text'){
-    // Typed text stays upright, editable and in proportion; its centre follows the content.
-    if(!(a.pageWidth > 0 && a.pageHeight > 0)) return;
-    const [cx,cy] = box(a.nx+a.nw/2, a.ny+a.nh/2, 0, 0), before = [a.pageWidth,a.pageHeight];
-    swapPaper();
-    const w = a.nw*before[0]/a.pageWidth, h = a.nh*before[1]/a.pageHeight, fit = Math.min(1, 1/w, 1/h);
-    a.nw = w*fit; a.nh = h*fit;
-    if(a.maxWidth) a.maxWidth = Math.min(a.maxWidth, a.pageWidth-16);   // wrap inside the turned page when edited again
-    a.nx = clamp(cx-a.nw/2, 0, 1-a.nw); a.ny = clamp(cy-a.nh/2, 0, 1-a.nh);
-    return;
-  }
+  const box = (x,y,w,h) => turnBox(turn,x,y,w,h);
+  if(a.shape === 'text') return turnText(a, turn);
   if(a.shape === 'arrow'){
     const [x,y] = box(a.nx,a.ny,0,0), [ex,ey] = box(a.nx+a.nw,a.ny+a.nh,0,0);
-    Object.assign(a, { nx:x, ny:y, nw:ex-x, nh:ey-y }); swapPaper();
+    Object.assign(a, { nx:x, ny:y, nw:ex-x, nh:ey-y });
+    if(turn !== 180 && a.pageHeight) [a.pageWidth,a.pageHeight] = [a.pageHeight,a.pageWidth];
     return;
   }
   [a.nx,a.ny,a.nw,a.nh] = box(a.nx,a.ny,a.nw,a.nh);
   if(a.quads) a.quads = a.quads.map(q => { const [x,y,w,h] = box(q.x,q.y,q.w,q.h); return { x, y, w, h }; });
   if(a.shape === 'redaction'){ a.nx = Math.max(0,a.nx); a.ny = Math.max(0,a.ny); }   // rounding at the page edge
   if(a.shape === 'image') a.turn = ((a.turn||0) + turn) % 360;
+}
+// Typed text stays upright, editable and in proportion; its centre follows the content.
+// Near an edge it has to give way to stay on the paper, so every angle is worked out from
+// where the user put the text, never from the previous angle. `turned` keeps what that
+// takes, and turning back restores the text exactly:
+//   angle: degrees since the text was first turned; home: the angle the user placed it at
+//   size, maxWidth: full size in points and wrap width, before a page was too narrow
+//   boxes: its place at home and at the angles where it was edited
+//   shown: its place after the last turn; anything else now is a change by the user
+function turnText(a, turn){
+  if(!(a.pageWidth > 0 && a.pageHeight > 0)) return;
+  const paper = [a.pageWidth,a.pageHeight], now = [a.nx,a.ny,a.nw,a.nh];
+  const { angle, maxWidth, shown } = a.turned || { angle:0, maxWidth:a.maxWidth, shown:now };
+  let { home, size, boxes } = a.turned || { home:0, boxes:{} };
+  const paperAt = at => (at-angle)%180 ? [paper[1],paper[0]] : paper;
+  const boxAt = (at,place) => {              // at full size if the page allows it
+    const [W,H] = paperAt(at), fit = Math.min(1, W/size[0], H/size[1]), w = size[0]*fit/W, h = size[1]*fit/H, [x,y] = place(w,h);
+    return [clamp(x,0,1-w), clamp(y,0,1-h), w, h];
+  };
+  const follow = at => {
+    const [x,y,w,h] = boxes[home], [cx,cy] = turnBox((at-home+360)%360, x+w/2, y+h/2, 0, 0);
+    return boxAt(at, (w,h) => [cx-w/2, cy-h/2]);
+  };
+  const resized = now[2] !== shown[2] || now[3] !== shown[3];
+  if(!size || resized) size = [a.nw*paper[0], a.nh*paper[1]];
+  if(now[0] !== shown[0] || now[1] !== shown[1]){ home = angle; boxes = {}; }
+  // An edit keeps the top left corner at every angle, as relayoutText() does on this one.
+  else boxes = Object.fromEntries(Object.entries(boxes).map(([at,box]) => [at, resized ? boxAt(at, () => box) : box]));
+  delete boxes[angle];
+  if(angle === home || follow(angle).some((v,i) => v !== now[i])) boxes[angle] = now;
+
+  const next = (angle+turn)%360, to = boxes[next] || follow(next);
+  [a.pageWidth,a.pageHeight] = turn === 180 ? paper : [paper[1],paper[0]];
+  [a.nx,a.ny,a.nw,a.nh] = to;
+  if(maxWidth) a.maxWidth = next%180 ? Math.min(maxWidth, a.pageWidth-16) : maxWidth;   // wrap inside the turned page when edited again
+  a.turned = { angle:next, home, size, maxWidth, boxes, shown:to };
+  const whole = a.maxWidth === maxWidth && a.nw*a.pageWidth === size[0] && a.nh*a.pageHeight === size[1];
+  if(next === home && whole && Object.keys(boxes).length === 1) delete a.turned;   // nothing left to remember
 }
 
 /* ── 순서 변경 공통 커밋 ── */

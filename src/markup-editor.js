@@ -28,7 +28,10 @@ async function relayoutText(a){
   const layout=PDFMarkupText.layout(font,a.text,a.fontSize,a.lineGap,a.lineEdit?Infinity:a.maxWidth||a.pageWidth-16);
   if(layout.height>a.pageHeight-16)throw Error('텍스트가 페이지보다 깁니다. 글씨 크기를 줄이거나 텍스트 상자를 나누어 주세요.');
   a.textLayout=layout;a.nw=layout.width/a.pageWidth;a.nh=layout.height/a.pageHeight;
+  const shown=a.turned?.shown,placed=shown&&a.nx===shown[0]&&a.ny===shown[1];
   a.nx=clamp(a.nx,0,Math.max(0,1-a.nw));a.ny=clamp(a.ny,0,Math.max(0,1-a.nh));
+  // Longer text gives way at the page edge. That is no move by the user, see turnText().
+  if(placed)a.turned={...a.turned,shown:[a.nx,a.ny,shown[2],shown[3]]};
   if(a.lineEdit)PDFLineEdit.fit(a,layout);
 }
 function positionTextEditor(){
