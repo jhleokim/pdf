@@ -1485,51 +1485,80 @@ function detachOtherPages(src, indices){
 
   // Notes and form fields: a field may have widgets on several pages.
   const annotations = node => { const list = find(node.get(N('Annots'))); return list instanceof PDFArray ? list.asArray().map(find) : []; };
+  const appearances = node => annotations(node).flatMap(item => {      // /AP: one stream or one per state
+    const looks = item instanceof PDFDict ? find(item.get(N('AP'))) : null, values = dict => dict instanceof PDFDict ? dict.values().map(find) : [];
+    return values(looks).flatMap(look => look instanceof PDFStream ? [look] : values(look));
+  });
   const family = (nodes,skip) => {
     const all = new Set();
     for(const node of nodes) for(let item of annotations(node)) for(;item instanceof PDFDict && !all.has(item) && !skip?.has(item);item=find(item.get(N('Parent')))) all.add(item);
     return all;
   };
   const gone = sheets.filter(node => !kept.has(node)), ours = family(kept), theirs = family(gone,ours);
-  // Some producers (jsPDF, FPDF) list the images of every page in one shared dictionary.
-  const shared = ['XObject','Pattern','Properties'].map(N), elsewhere = new Set();
+  // Some producers (jsPDF, FPDF) list the images and fonts of every page in one shared dictionary.
+  const shared = ['XObject','Pattern','Properties','ExtGState','Shading','Font'], elsewhere = new Set();
   for(const node of gone) for(const kind of shared){
-    const group = find(find(node.getInheritableAttribute(N('Resources')))?.get?.(kind));
+    const group = find(find(node.getInheritableAttribute(N('Resources')))?.get?.(N(kind)));
     if(group instanceof PDFDict) for(const value of group.values()) elsewhere.add(value);
   }
   const text = bytes => { let s = ''; for(let i=0;i<bytes.length;i+=8192) s += String.fromCharCode(...bytes.subarray(i,i+8192)); return s; };
-  const entries = (resources,kind) => { const group = find(resources.get(kind)); return group instanceof PDFDict ? group.entries() : []; };
-  const trimmed = new Set();
-  // Drops the entries of other pages that none of the owners' content names.
+  const entries = (resources,kind) => { const group = find(resources.get(N(kind))); return group instanceof PDFDict ? group.entries() : []; };
+  const tables = new Map(), mentions = new Map(), trimmed = new Set();
+  const lookUp = (resources,kind,name) => {  // the entry a content name stands for
+    if(!tables.has(resources)) tables.set(resources,{});
+    return (tables.get(resources)[kind] ||= new Map(entries(resources,kind).map(([key,value]) => [text(key.asBytes()),value]))).get(name);
+  };
+  const namesIn = stream => {
+    if(!mentions.has(stream)){
+      if(String(find(stream.dict.get(N('DecodeParms')))).includes('/Predictor')) throw Error('Cannot decode this content');
+      const found = text(PDFLib.decodePDFRawStream(stream).decode()).matchAll(/\/([^\x00\t\n\f\r ()<>\[\]{}\/%]+)/g);
+      mentions.set(stream,new Set(Array.from(found,([,name]) => name.replace(/#([0-9a-f]{2})/gi,(_,hex) => String.fromCharCode(parseInt(hex,16))))));
+    }
+    return mentions.get(stream);
+  };
+  // What drawing an entry runs in turn: a form, a pattern, a soft mask or Type 3 glyphs.
+  const contentOf = (value,scope) => {
+    const item = find(value);
+    if(item instanceof PDFStream) return String(find(item.dict.get(N('Subtype')))) === '/Image' ? [] : [[item,scope]];
+    if(!(item instanceof PDFDict)) return [];
+    const mask = find(item.get(N('SMask'))), font = find(item.get(N('Font'))), glyphs = find(item.get(N('CharProcs'))), own = find(item.get(N('Resources')));
+    return [
+      ...(mask instanceof PDFDict ? contentOf(mask.get(N('G')),scope) : []), ...(font instanceof PDFArray ? contentOf(font.get(0),scope) : []),
+      ...(glyphs instanceof PDFDict ? glyphs.values().flatMap(glyph => contentOf(glyph,own instanceof PDFDict ? own : scope)) : [])
+    ];
+  };
+  // The entries of `resources` that content may draw, and the forms sharing the dictionary.
+  // Content without its own dictionary, or without an entry for the name, takes the page's.
+  const drawnBy = (streams,resources) => {
+    const used = new Set(), forms = [], seen = new Map(), queue = streams.map(stream => [stream,resources]);
+    while(queue.length){
+      const [stream,outer] = queue.pop(); if(!(stream instanceof PDFStream)) continue;
+      const own = find(stream.dict.get(N('Resources'))), scope = own instanceof PDFDict ? own : outer;
+      if(!seen.has(stream)) seen.set(stream,new Set()); else if(seen.get(stream).has(scope)) continue;
+      seen.get(stream).add(scope); if(own === resources) forms.push(stream.dict);
+      for(const name of namesIn(stream)) for(const kind of shared){
+        let value = scope === resources ? undefined : lookUp(scope,kind,name);
+        if(value === undefined && (value = lookUp(resources,kind,name))) used.add(value);
+        if(value) queue.push(...contentOf(value,scope));
+      }
+    }
+    return { used, forms };
+  };
+  // Drops the entries of other pages that none of the owners' content draws.
   const trimResources = (resources,streams,owners) => {
     if(!(resources instanceof PDFDict) || trimmed.has(resources)) return;
-    let drop = shared.flatMap(kind => entries(resources,kind).filter(([,value]) => elsewhere.has(value)).map(([key]) => ({ kind, key })));
+    let drop = shared.flatMap(kind => entries(resources,kind).filter(([,value]) => elsewhere.has(value)).map(([key,value]) => ({ kind, key, value })));
     if(!drop.length){ trimmed.add(resources); return; }
-    // Glyph procedures of such Type 3 fonts may draw from the page resources as well.
-    const isFormOf = item => item instanceof PDFStream && String(item.dict.get(N('Subtype'))) === '/Form' && (!item.dict.has(N('Resources')) || find(item.dict.get(N('Resources'))) === resources);
-    if(entries(resources,N('Font')).some(([,font]) => { font = find(font); return font instanceof PDFDict && String(font.get(N('Subtype'))) === '/Type3' && !font.has(N('Resources')); })) return;
-    const forms = entries(resources,N('XObject')).map(([key,value]) => ({ name:text(key.asBytes()), stream:find(value) })).filter(form => isFormOf(form.stream));
-    const used = new Set(), seen = new Set(), queue = [...streams];
-    try{
-      while(queue.length){
-        const stream = queue.pop();
-        if(stream instanceof PDFStream && !seen.has(stream)){
-          seen.add(stream);
-          if(String(find(stream.dict.get(N('DecodeParms')))).includes('/Predictor')) return;
-          for(const [,name] of text(PDFLib.decodePDFRawStream(stream).decode()).matchAll(/\/([^\x00\t\n\f\r ()<>\[\]{}\/%]+)/g)) used.add(name.replace(/#([0-9a-f]{2})/gi,(_,hex) => String.fromCharCode(parseInt(hex,16))));
-        }
-        if(!queue.length) queue.push(...forms.filter(form => used.has(form.name) && !seen.has(form.stream)).map(form => form.stream));
-      }
-    }catch(_){ return; }                     // unreadable content: keep whatever it might draw
-    drop = drop.filter(entry => !used.has(text(entry.key.asBytes())));
+    let drawn; try{ drawn = drawnBy(streams,resources); }catch(_){ return; }   // unreadable content: keep whatever it might draw
+    drop = drop.filter(entry => !drawn.used.has(entry.value));
     if(!drop.length) return;
     const own = resources.clone(context), ref = context.register(own); trimmed.add(own);
     for(const kind of new Set(drop.map(entry => entry.kind))){
-      const group = find(own.get(kind)).clone(context);
+      const group = find(own.get(N(kind))).clone(context);
       for(const entry of drop) if(entry.kind === kind) group.delete(entry.key);
-      own.set(kind,group);
+      own.set(N(kind),group);
     }
-    for(const owner of [...owners,...forms.filter(form => seen.has(form.stream) && form.stream.dict.has(N('Resources'))).map(form => form.stream.dict)]) owner.set(N('Resources'),ref);
+    for(const owner of [...owners,...drawn.forms]) owner.set(N('Resources'),ref);
   };
 
   // Everything still reachable from the kept pages must lead to no other page.
@@ -1542,7 +1571,7 @@ function detachOtherPages(src, indices){
     const contents = find(node.get(N('Contents'))), resources = resourcesOf(node);
     if(!sharing.has(resources)) sharing.set(resources,{ owners:[], streams:[] });
     sharing.get(resources).owners.push(node);
-    sharing.get(resources).streams.push(...(contents instanceof PDFArray ? contents.asArray().map(find) : [contents]));
+    sharing.get(resources).streams.push(...(contents instanceof PDFArray ? contents.asArray().map(find) : [contents]),...appearances(node));
   }
   for(const [resources,{ owners, streams }] of sharing) trimResources(resources,streams,owners);
   for(const node of kept){ follow(resourcesOf(node)); queue.push(node); }
@@ -1554,7 +1583,8 @@ function detachOtherPages(src, indices){
       continue;
     }
     const dict = item instanceof PDFStream ? item.dict : item;
-    if(item instanceof PDFStream) trimResources(find(dict.get(N('Resources'))),[item],[dict]);
+    const glyphs = find(dict.get(N('CharProcs'))), content = item instanceof PDFStream ? [item] : glyphs instanceof PDFDict ? glyphs.values().map(find) : null;
+    if(content) trimResources(find(dict.get(N('Resources'))),content,[dict]);
     if(ours.has(dict)){
       const kids = find(dict.get(N('Kids')));
       if(kids instanceof PDFArray) for(let i=kids.size()-1;i>=0;i--) if(!ours.has(find(kids.get(i)))) kids.remove(i);

@@ -146,6 +146,40 @@ test('pictures the remaining pages draw survive a shared dictionary, also throug
  const [first,second]=await h.open('odd',await doc.save());assert.ok((await dump(await h.save([first,second]))).all.includes('ONLY-DELETED'));
 });
 
+for(const glyphs of [false,'without resources','with shared resources'])test('pictures that only a stamp, a check mark, a soft mask or a form draws stay on the remaining page'+(glyphs?', next to picture fonts '+glyphs:''),async()=>{
+ const h=createExport(),P=h.P,N=P.PDFName.of,doc=await P.PDFDocument.create(),c=doc.context,[page,deleted]=[0,1].map(()=>doc.addPage(h.size(200,200)));
+ const image=(mark,grey)=>c.register(c.flateStream(String.fromCharCode(grey).repeat(16),{Type:'XObject',Subtype:'Image',Width:4,Height:4,BitsPerComponent:8,ColorSpace:'DeviceGray',Mark:P.PDFString.of(mark)}));
+ const draw=(name,extra)=>c.register(c.stream(`q 40 0 0 40 0 0 cm /${name} Do Q`,{Type:'XObject',Subtype:'Form',BBox:[0,0,200,200],...extra}));
+ const shared=c.nextRef(),group={S:'Transparency',CS:'DeviceGray'},mask=form=>c.register(c.obj({SMask:{S:'Luminosity',G:form}}));
+ const type3=name=>c.register(c.obj({Type:'Font',...glyphs==='with shared resources'?{Resources:shared}:{},Subtype:'Type3',FontBBox:[0,0,1,1],FontMatrix:[1,0,0,1,0,0],Encoding:{Differences:[97,N('a')]},FirstChar:97,LastChar:97,Widths:[1],CharProcs:{a:c.register(c.stream(`1 0 d0 /${name} Do`))}}));
+ const font=name=>c.register(c.obj({Type:'Font',Subtype:'Type1',BaseFont:'Helvetica',ToUnicode:c.register(c.stream('% '+name))}));
+ // Nothing on the first page but the marked content says which of these pictures it needs.
+ c.assign(shared,c.obj({
+  XObject:{Stamp:image('IN-STAMP',30),Check:image('IN-CHECK',60),Mask:image('IN-MASK',90),Glyph:image('IN-GLYPH',120),Lost:image('IN-FORM',150),Bare:draw('Lost',{Resources:{}}),
+   Page2:image('OTHER-PAGE',180),Mask2:image('OTHER-MASK',200),Glyph2:image('OTHER-GLYPH',220),Shown:image('SAME-NAME',240)},
+  ExtGState:{Soft:mask(draw('Mask',{Group:group})),Soft2:mask(draw('Mask2',{Group:group,Resources:shared}))},
+  Pattern:{P2:c.register(c.obj({PatternType:2,Mark:P.PDFString.of('OTHER-PATTERN'),Shading:{ShadingType:2,ColorSpace:'DeviceGray',Coords:[0,0,9,9],Function:{FunctionType:2,Domain:[0,1],N:1}}}))},
+  Shading:{S2:c.register(c.obj({ShadingType:2,Mark:P.PDFString.of('OTHER-SHADING'),ColorSpace:'DeviceGray',Coords:[0,0,9,9],Function:{FunctionType:2,Domain:[0,1],N:1}}))},
+  Font:{...glyphs?{T:type3('Glyph'),T2:type3('Glyph2')}:{},Letters:font('ITS-LETTERS'),Letters2:font('OTHER-LETTERS')}
+ }));
+ for(const p of [page,deleted])p.node.set(N('Resources'),shared);
+ page.node.set(N('Contents'),c.register(c.stream('/Bare Do q /Soft gs 0 0 40 40 re f Q BT /T 40 Tf 100 20 Td (a) Tj /Letters 9 Tf (b) Tj ET')));
+ deleted.node.set(N('Contents'),c.register(c.stream('/Page2 Do /Shown Do /Soft2 gs /S2 sh /Pattern cs /P2 scn 0 0 9 9 re f BT /T2 40 Tf (a) Tj /Letters2 9 Tf (b) Tj ET')));
+ // These appearances have no /Resources of their own; viewers take the names from the page.
+ page.node.set(N('Annots'),c.obj([
+  {Type:'Annot',Subtype:'Stamp',Rect:[20,120,60,160],F:4,AP:{N:draw('Stamp',{BBox:[0,0,40,40]})}},
+  {Type:'Annot',Subtype:'Widget',FT:'Btn',T:P.PDFString.of('box'),Rect:[100,120,140,160],F:4,AS:'On',AP:{N:{On:draw('Check',{BBox:[0,0,40,40]}),Off:draw('Nothing',{BBox:[0,0,40,40]})}}},
+  // This one brings its own picture of that name, so the page's picture is another page's.
+  {Type:'Annot',Subtype:'Stamp',Rect:[150,150,190,190],F:4,AP:{N:draw('Shown',{BBox:[0,0,40,40],Resources:{XObject:{Shown:image('OWN-PICTURE',10)}}})}}
+ ].map(entries=>c.register(c.obj(entries)))));
+ const bytes=await doc.save(),list=await h.open('looks',bytes),saved=await h.save([list[0]]),{all}=await dump(saved);
+ for(const mark of ['IN-STAMP','IN-CHECK','IN-MASK',...glyphs?['IN-GLYPH']:[],'IN-FORM','OWN-PICTURE','ITS-LETTERS'])assert.ok(all.includes(mark),mark+' is needed by the page that stays');
+ assert.deepEqual((await pixels(saved)).data,(await pixels(bytes)).data,'the remaining page looks different');
+ for(const mark of ['OTHER-PAGE','OTHER-MASK','OTHER-SHADING','OTHER-PATTERN','OTHER-GLYPH','OTHER-LETTERS','SAME-NAME'])assert.ok(!all.includes(mark),mark+' belongs to the deleted page');
+
+ const other=await dump(await h.save([list[1]]));for(const mark of ['OTHER-PAGE','OTHER-MASK',...glyphs?['OTHER-GLYPH']:[],'OTHER-LETTERS','SAME-NAME'])assert.ok(other.all.includes(mark),mark);for(const mark of ['IN-STAMP','IN-CHECK','IN-MASK','IN-GLYPH','IN-FORM','OWN-PICTURE','ITS-LETTERS'])assert.ok(!other.all.includes(mark),mark);
+});
+
 test('an unedited complete document keeps its form, outline and named destinations untouched',async()=>{
  const h=createExport(),pages=await h.open('report',await report(h)),out=await dump(await h.save(pages));
  assert.equal(out.pageObjects,4);for(const part of ['SECRET-OUTLINE','SECRET-ARTICLE','SECRET-WIDGET','secret-chapter'])assert.ok(out.all.includes(part),part);
