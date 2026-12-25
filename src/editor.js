@@ -101,25 +101,30 @@ async function toPngBytes(file){
 }
 
 // 휴대폰은 세로 사진을 누운 채로 저장하고 방향만 EXIF에 적는다. PDF에는 그런 정보가
-// 없으므로 화소는 그대로 두고 방향을 읽어 그릴 때 돌린다. EXIF(위치 정보 포함)는 뺀다.
-const EXIF_MARK = [0x45,0x78,0x69,0x66,0];                        // "Exif" 0
+// 없으므로 화소는 그대로 두고 방향을 읽어 그릴 때 돌린다. 촬영 위치는 EXIF 말고도 XMP·
+// IPTC 등에 적히므로 색을 정하는 정보만 남기고 모두 빼며, 뒤에 붙은 다른 사진도 자른다.
+const JPEG_COLOR_NOTES = { 0xe0:'JFIF', 0xe2:'ICC_PROFILE', 0xee:'Adobe' };
 function readJpeg(raw){
-  const keep = []; let orientation = 0, from = 0, at = 2;
-  if(raw[0] === 0xff && raw[1] === 0xd8) while(raw[at] === 0xff && at+4 <= raw.length){
-    const marker = raw[at+1], end = at+2+raw[at+2]*256+raw[at+3];
+  const parts = []; let orientation = 0, from = 0, at = 2;
+  const cut = (start,end) => { parts.push(raw.subarray(from,start)); from = end; };
+  if(raw[0] === 0xff && raw[1] === 0xd8) while(raw[at] === 0xff && at+2 <= raw.length){
+    const marker = raw[at+1], end = at+2+raw[at+2]*256+raw[at+3], starts = name => Array.from(name).every((c,i) => raw[at+4+i] === c.charCodeAt(0));
     if(marker === 0xff){ at++; continue; }
-    if(marker === 0xda || marker < 0xc0 || end < at+4 || end > raw.length) break;   // picture data or damaged
-    if(marker === 0xe1 && EXIF_MARK.every((c,i) => raw[at+4+i] === c)){
-      orientation ||= exifOrientation(raw.subarray(at+10,end));
-      keep.push(raw.subarray(from,at)); from = end;
+    if(marker === 0xd9){ if(at+2 < raw.length) cut(at+2,raw.length); break; }    // end of the picture
+    if(marker < 0xc0 || !(end >= at+4 && end <= raw.length)) break;              // damaged
+    if(marker >= 0xe0 && marker <= 0xef || marker === 0xfe){
+      if(marker === 0xe1 && starts('Exif')) orientation ||= exifOrientation(raw.subarray(at+10,end));
+      if(!JPEG_COLOR_NOTES[marker] || !starts(JPEG_COLOR_NOTES[marker])) cut(at,end);
     }
     at = end;
+    // Picture data runs up to the next marker that is neither padding (0) nor a restart.
+    if(marker === 0xda) while((at = raw.indexOf(0xff,at)) >= 0 && (raw[at+1] === 0 || raw[at+1] >= 0xd0 && raw[at+1] <= 0xd7)) at += 2;
   }
-  if(!keep.length) return { bytes: raw, orientation: 1 };
-  keep.push(raw.subarray(from));
-  const bytes = new Uint8Array(keep.reduce((n,part) => n+part.length, 0)); let offset = 0;
-  for(const part of keep){ bytes.set(part,offset); offset += part.length; }
-  return { bytes, orientation };
+  if(!parts.length) return { bytes: raw, orientation: 1 };
+  parts.push(raw.subarray(from));
+  const bytes = new Uint8Array(parts.reduce((n,part) => n+part.length, 0)); let offset = 0;
+  for(const part of parts){ bytes.set(part,offset); offset += part.length; }
+  return { bytes, orientation: orientation || 1 };
 }
 function exifOrientation(tiff){
   try{

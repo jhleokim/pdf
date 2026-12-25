@@ -57,9 +57,42 @@ test('the saved file keeps the original pixels but no EXIF note, so the photo ca
  }
 });
 
+// Where else phones, cameras and photo editors write the place, or a whole second picture.
+const segment=(marker,...body)=>{const data=Buffer.concat(body.map(part=>Buffer.from(part,'latin1'))),head=Buffer.from([255,marker,0,0]);head.writeUInt16BE(data.length+2,2);return Buffer.concat([head,data]);};
+const icc=segment(0xe2,'ICC_PROFILE\x00\x01\x01','colours'),notes=[
+ segment(0xe1,'http://ns.adobe.com/xap/1.0/\x00','<x:xmpmeta exif:GPSLatitude="37,33.99N"/>'),segment(0xe1,'http://ns.adobe.com/xmp/extension/\x00','GPSLatitude'),
+ segment(0xed,'Photoshop 3.0\x00','8BIM City GPSLatitude'),segment(0xe2,'MPF\x00','GPSLatitude'),segment(0xeb,'JP GPSLatitude'),segment(0xfe,'GPSLatitude')];
+async function tellingPhoto(orientation){
+ const bytes=await jpeg(orientation),second=await photo(1);
+ // The phone's second picture, or a short video, follows the end of the first one.
+ return {plain:Buffer.concat([bytes.subarray(0,2),icc,bytes.subarray(2)]),full:Buffer.concat([bytes.subarray(0,2),notes[0],exif(orientation),icc,...notes.slice(1),bytes.subarray(2),second,Buffer.from('....ftypmp42 GPSLatitude')])};
+}
+
+test('no other note and no second picture reaches the saved file, whichever way the photo is added',async()=>{
+ const h=createExport(),P=h.P,doc=await P.PDFDocument.create();doc.addPage(h.size(300,400));const blank=await doc.save();
+ for(const orientation of [1,6]){
+  const {plain,full}=await tellingPhoto(orientation),added=(await h.load(['IMG.jpg','image/jpeg',full])).at(-1);
+  const stamp=await h.paste('IMG.jpg','image/jpeg',full,[W,H]),[page]=await h.open('paper',blank);page.annots=[{id:'a',shape:'image',stamp,nx:.2,ny:.3,nw:.3,nh:.34,opacity:1}];
+  for(const list of [[added],[page]]){
+   const saved=await P.PDFDocument.load(h.bytes(await h.save(list))),objects=[...saved.context.enumerateIndirectObjects()].map(([,o])=>o);
+   const images=objects.filter(o=>o instanceof P.PDFRawStream&&String(o.dict.get(P.PDFName.of('Subtype')))==='/Image');
+   assert.equal(images.length,1);assert.ok(Buffer.from(images[0].getContents()).equals(plain),'the picture is not exactly the photo without its notes');
+  }
+ }
+});
+
+test('the end of a photo is found behind several scans, and a cut-off photo is kept whole',()=>{
+ const h=createExport(),read=h.run('readJpeg'),scan=segment(0xda,'\x01\x01\x00\x00?\x00'),data=Buffer.from([1,255,0,217,2,255,208,3,255,215,4,255,0]);
+ const start=Buffer.concat([Buffer.from([255,216]),segment(0xc2,'frame'),scan,data,segment(0xc4,'table')]),rest=Buffer.concat([scan,data,Buffer.from([255,217])]);
+ const clean=raw=>Buffer.from(read(h.bytes(raw)).bytes),whole=Buffer.concat([start,rest]);
+ assert.ok(clean(whole).equals(whole));
+ assert.ok(clean(Buffer.concat([start,notes[0],rest,whole])).equals(whole));
+ for(const cut of [whole.length-1,whole.length-2,start.length+3,start.length-2])assert.ok(clean(whole.subarray(0,cut)).equals(whole.subarray(0,cut)),'cut at '+cut);
+});
+
 test('pictures without EXIF, or with a damaged note, keep their bytes and orientation',async()=>{
  const h=createExport(),read=h.run('readJpeg'),plain=await jpeg(1);
- for(const bytes of [plain,Buffer.concat([plain.subarray(0,2),Buffer.from([255,225,0,9]),Buffer.from('http://','latin1'),plain.subarray(2)]),Buffer.from([255,216,255,225,255,255,69,120]),Buffer.from('not a jpeg')]){
+ for(const bytes of [plain,Buffer.concat([plain.subarray(0,2),icc,segment(0xee,'Adobe\x00d'),plain.subarray(2)]),Buffer.from([255,216,255,225,255,255,69,120]),Buffer.from('not a jpeg')]){
   const result=read(h.bytes(bytes));assert.equal(result.orientation,1);assert.ok(Buffer.from(result.bytes).equals(bytes));
  }
  for(const value of [0,9,65535]){const bytes=Buffer.concat([plain.subarray(0,2),exif(value),plain.subarray(2)]);assert.equal(read(h.bytes(bytes)).orientation,1);}
