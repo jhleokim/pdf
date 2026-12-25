@@ -23,7 +23,7 @@ function createExport(){
   let pages=[],previewUid=null,annoUidSeq=0,selAnno=null,origCount=0;
   // Only what loadFiles() touches of the page.
   const toasts=[],toast=(message,isErr)=>toasts.push([message,!!isErr]),node={},$=()=>node,busy=()=>{},progress=()=>{},SWATCH=['#000'],DOC_OPTS={isEvalSupported:false,disableFontFace:true,verbosity:0};
-  const isImage=file=>file.type.startsWith('image/'),isPdf=file=>file.type==='application/pdf';let docSeq=0,uidSeq=0;
+  const isImage=file=>file.type.startsWith('image/'),isPdf=file=>file.type==='application/pdf';let docSeq=0,uidSeq=0,stampSeq=0,pendingStamp=null;
   const document={body:{classList:{contains:()=>false}}},render=()=>{for(const p of pages)p.el={classList:{add(){}}};},showPreview=()=>{},syncCounts=()=>{},syncHistoryControls=()=>{},selected=()=>[];
   Object.assign(globalThis,{docs,stamps,toasts});`,'export-harness');
  for(const file of ['src/privacy-export.js','src/markup-arrow.js','src/line-edit.js'])run(read(file),file);
@@ -31,6 +31,7 @@ function createExport(){
  run(cut(read('src/markup-highlight.js'),'function bakeHighlight(','syncHighlightControls();'),'markup-highlight.js');
  run(cut(editor,'async function toPngBytes(','async function renderThumb('),'editor.js');
  run(cut(editor,'function hexToRgb(','// 사진 주석은'),'editor.js');
+ run(cut(editor,"$('stampInput').onchange",'/* ═════'),'editor.js');
  run(cut(editor,'function rotate(list, deg)','/* ── 순서 변경'),'editor.js');
  run(cut(editor,'async function embedStamp(','function downloadPdf('),'editor.js');
  const P=context.PDFLib;
@@ -47,6 +48,11 @@ function createExport(){
   async load(...files){
    const make=run('(name,type,bytes)=>({name,type,arrayBuffer:async()=>bytes.slice().buffer})');
    await run('files=>loadFiles(Array.from(files))')(files.map(([name,type,bytes])=>make(name,type,this.bytes(bytes))));return Array.from(run('pages'));
+  },
+ // Pastes a picture through the photo button. A browser reports the upright size.
+  async paste(name,type,bytes,[naturalWidth,naturalHeight]){
+   Object.assign(context,{Image:class{set src(_){Object.assign(this,{naturalWidth,naturalHeight});queueMicrotask(()=>this.onload());}},openStampPicker(){},setTool(){}});
+   await run('(name,type,bytes)=>node.onchange({target:{files:[{name,type,arrayBuffer:async()=>bytes.slice().buffer}]}})')(name,type,this.bytes(bytes));return Array.from(context.stamps.keys()).at(-1);
   },
   setPages(list){run('list=>{pages=Array.from(list);}')(list);},
   rotate(list,deg){this.setPages(list);run('rotate')(list,deg);},

@@ -33,7 +33,7 @@ const DOC_OPTS = {
 const { PDFDocument, degrees, rgb,
   pushGraphicsState, popGraphicsState, setGraphicsState,
   moveTo, appendBezierCurve, closePath, fillAndStroke, stroke: opStroke,
-  setLineWidth, setStrokingColor, setFillingColor, setDashPattern } = PDFLib;
+  setLineWidth, setStrokingColor, setFillingColor, setDashPattern, concatTransformationMatrix } = PDFLib;
 
 /* ── 상태 ── */
 const SWATCH = ['#00806a','#3B6FB6','#B5651D','#7B4EA8','#0E8A9E','#A8322F','#5D7A34','#8A6D1F'];
@@ -100,11 +100,55 @@ async function toPngBytes(file){
   }finally{ URL.revokeObjectURL(url); }
 }
 
+// 휴대폰은 세로 사진을 누운 채로 저장하고 방향만 EXIF에 적는다. PDF에는 그런 정보가
+// 없으므로 화소는 그대로 두고 방향을 읽어 그릴 때 돌린다. EXIF(위치 정보 포함)는 뺀다.
+const EXIF_MARK = [0x45,0x78,0x69,0x66,0];                        // "Exif" 0
+function readJpeg(raw){
+  const keep = []; let orientation = 0, from = 0, at = 2;
+  if(raw[0] === 0xff && raw[1] === 0xd8) while(raw[at] === 0xff && at+4 <= raw.length){
+    const marker = raw[at+1], end = at+2+raw[at+2]*256+raw[at+3];
+    if(marker === 0xff){ at++; continue; }
+    if(marker === 0xda || marker < 0xc0 || end < at+4 || end > raw.length) break;   // picture data or damaged
+    if(marker === 0xe1 && EXIF_MARK.every((c,i) => raw[at+4+i] === c)){
+      orientation ||= exifOrientation(raw.subarray(at+10,end));
+      keep.push(raw.subarray(from,at)); from = end;
+    }
+    at = end;
+  }
+  if(!keep.length) return { bytes: raw, orientation: 1 };
+  keep.push(raw.subarray(from));
+  const bytes = new Uint8Array(keep.reduce((n,part) => n+part.length, 0)); let offset = 0;
+  for(const part of keep){ bytes.set(part,offset); offset += part.length; }
+  return { bytes, orientation };
+}
+function exifOrientation(tiff){
+  try{
+    const view = new DataView(tiff.buffer,tiff.byteOffset,tiff.byteLength), little = view.getUint16(0) === 0x4949;
+    const start = view.getUint32(4,little), count = view.getUint16(start,little);
+    for(let i=0;i<count;i++){
+      const entry = start+2+i*12; if(view.getUint16(entry,little) !== 0x0112) continue;
+      const value = view.getUint16(entry+8,little); return value >= 1 && value <= 8 ? value : 1;
+    }
+  }catch(_){}                                                    // 잘린 EXIF: 저장된 방향 그대로 쓴다
+  return 1;
+}
+// EXIF 방향별로, 저장된 사진(가로·세로 1, 아래쪽이 0)이 바로 선 사진의 어디에 놓이는지
+const PHOTO_TURNS = { 2:[-1,0,0,1,1,0], 3:[-1,0,0,-1,1,1], 4:[1,0,0,-1,0,1], 5:[0,-1,-1,0,1,1], 6:[0,-1,1,0,0,1], 7:[0,1,1,0,0,0], 8:[0,1,-1,0,1,0] };
+function drawPhoto(page, img, orientation, { x, y, width, height, rotate = degrees(0), opacity }){
+  const turn = PHOTO_TURNS[orientation];
+  if(!turn) return page.drawImage(img, { x, y, width, height, rotate, opacity });
+  const angle = rotate.angle*Math.PI/180, cos = Math.cos(angle), sin = Math.sin(angle);
+  page.pushOperators(pushGraphicsState(),
+    concatTransformationMatrix(width*cos, width*sin, -height*sin, height*cos, x, y), concatTransformationMatrix(...turn));
+  page.drawImage(img, { x: 0, y: 0, width: 1, height: 1, opacity });
+  page.pushOperators(popGraphicsState());
+}
+
 async function embedAnyImage(doc, file){
   const type = (file.type || '').toLowerCase();
   const raw = new Uint8Array(await file.arrayBuffer());
   if(/jpe?g/.test(type) || /\.jpe?g$/i.test(file.name)){
-    try{ return { img: await doc.embedJpg(raw), bytes: raw, mime: 'image/jpeg' }; }catch(_){}
+    try{ const { bytes, orientation } = readJpeg(raw); return { img: await doc.embedJpg(bytes), bytes, orientation, mime: 'image/jpeg' }; }catch(_){}
   }
   if(/png/.test(type) || /\.png$/i.test(file.name)){
     try{ return { img: await doc.embedPng(raw), bytes: raw, mime: 'image/png' }; }catch(_){}
@@ -116,13 +160,14 @@ async function embedAnyImage(doc, file){
 // 사진 한 장 → A4 판형에 꽉 맞춘 1페이지 PDF
 async function imageToPdfBytes(file){
   const doc = await PDFDocument.create();
-  const { img } = await embedAnyImage(doc, file);
-  const land = img.width > img.height;
+  const { img, orientation } = await embedAnyImage(doc, file);
+  const [iw, ih] = orientation > 4 ? [img.height, img.width] : [img.width, img.height];
+  const land = iw > ih;
   const boxW = land ? 841.89 : 595.28, boxH = land ? 595.28 : 841.89;
-  const s = Math.min(boxW / img.width, boxH / img.height);
-  const w = Math.round(img.width * s), h = Math.round(img.height * s);
+  const s = Math.min(boxW / iw, boxH / ih);
+  const w = Math.round(iw * s), h = Math.round(ih * s);
   const page = doc.addPage([w, h]);
-  page.drawImage(img, { x: 0, y: 0, width: w, height: h });
+  drawPhoto(page, img, orientation, { x: 0, y: 0, width: w, height: h });
   return doc.save({ useObjectStreams: true });
 }
 
@@ -732,13 +777,14 @@ $('stampInput').onchange = async e => {
   if(!file) return;
   busy(true, '사진을 준비하는 중…');
   try{
-    let bytes, mime;
+    let bytes, mime, shown, orientation;
     const t = (file.type || '').toLowerCase();
-    if(/jpe?g/.test(t)){ bytes = new Uint8Array(await file.arrayBuffer()); mime = 'image/jpeg'; }
+    if(/jpe?g/.test(t)){ shown = new Uint8Array(await file.arrayBuffer()); ({ bytes, orientation } = readJpeg(shown)); mime = 'image/jpeg'; }
     else if(/png/.test(t)){ bytes = new Uint8Array(await file.arrayBuffer()); mime = 'image/png'; }
     else { bytes = await toPngBytes(file); mime = 'image/png'; }
 
-    const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+    // 화면에는 원본을 보여 준다. 브라우저가 EXIF 방향대로 돌린다.
+    const url = URL.createObjectURL(new Blob([shown || bytes], { type: mime }));
     const dim = await new Promise((res, rej) => {
       const i = new Image();
       i.onload = () => res({ w: i.naturalWidth, h: i.naturalHeight });
@@ -746,7 +792,7 @@ $('stampInput').onchange = async e => {
       i.src = url;
     });
     const key = 's' + (++stampSeq);
-    stamps.set(key, { bytes, mime, url, name: file.name, ratio: dim.w / Math.max(1, dim.h) });
+    stamps.set(key, { bytes, mime, orientation, url, name: file.name, ratio: dim.w / Math.max(1, dim.h) });
     pendingStamp = key;
     setTool('image');
     toast('페이지 위를 드래그하면 사진이 놓입니다');
@@ -1223,7 +1269,7 @@ async function bakeAnnots(outDoc, pg, p, imgCache, signal){
       if(A === 90){ w = H; h = W; x = X + W; y = Y; }
       else if(A === 180){ x = X + W; y = Y + H; }
       else if(A === 270){ w = H; h = W; x = X; y = Y + H; }
-      pg.drawImage(emb, { x, y, width:w, height:h, rotate: degrees(A),
+      drawPhoto(pg, emb, st.orientation, { x, y, width:w, height:h, rotate: degrees(A),
         opacity: a.opacity < 1 ? a.opacity : undefined });
       continue;
     }
