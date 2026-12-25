@@ -3453,6 +3453,7 @@ async function buildEditedDocument(list = pages, {signal,onProgress} = {}){
       signal?.throwIfAborted();
       const source=docs.get(docId),src=await PDFDocument.load(source.libBytes);
       const unique=[...new Set(indices)];
+      detachOtherPages(src,unique);
       if(need.size===1&&unique.length===indices.length&&!PDFPrivacy.isMasked(list)&&PDFPrivacy.hasLayers(src)){
         copied.set(docId,await PDFPrivacy.copyLayeredPages(out,src,indices,signal));
         await idle();continue;
@@ -3486,6 +3487,7 @@ async function buildEditedDocument(list = pages, {signal,onProgress} = {}){
     if(!complete) out.addPage(pg);
     if(onProgress && !lineEdits){onProgress(n+1,list.length);await idle();}
   }
+  if(!complete) linkCopiedPages(out,list);
   if(lineEdits){
     // Remove the original glyphs of corrected lines first (MuPDF, text only),
     // then write the corrections and other markup so they are never erased.
@@ -3499,6 +3501,184 @@ async function buildEditedDocument(list = pages, {signal,onProgress} = {}){
   }
   signal?.throwIfAborted();
   return PDFPrivacy.redact(out,list,{signal,onProgress,sources:docs});
+}
+
+/* ── 저장하지 않는 페이지 떼어 내기 ──
+   pdf-lib copies everything a page can reach. A link, article, form field or shared
+   resource leads to other pages, so a deleted page would travel along inside the file:
+   invisible, but extractable. These paths are cut on the freshly parsed source. Links
+   between pages that stay carry a marker until the copies have their own references. */
+const KEPT_PAGE = 'PDFStudioPage', keptIndex = mark => mark instanceof PDFLib.PDFName && mark.decodeText().startsWith(KEPT_PAGE) ? Number(mark.decodeText().slice(KEPT_PAGE.length)) : -1;
+// Rewrites every destination a page holds: link /Dest and GoTo actions, also chained
+// ones. `destination` returns the new array, or null when its page is not in the file.
+function mapPageLinks(context, node, destination){
+  const { PDFArray, PDFDict, PDFName } = PDFLib, N = PDFName.of, checked = new Map();
+  const action = value => {                  // false: this action has nowhere to go
+    const a = context.lookup(value);
+    if(a instanceof PDFArray){
+      for(let i=a.size()-1;i>=0;i--) if(!action(a.get(i))) a.remove(i);
+      return a.size() > 0;
+    }
+    if(!(a instanceof PDFDict)) return false;
+    if(checked.has(a)) return checked.get(a);
+    checked.set(a,true);
+    const kind = String(a.get(N('S'))), to = kind === '/GoTo' ? destination(a.get(N('D'))) : null;
+    if(to){ a.set(N('D'),to); a.delete(N('SD')); }
+    if(a.has(N('Next')) && !action(a.get(N('Next')))) a.delete(N('Next'));
+    // Article threads of the same file are not copied either.
+    const works = kind === '/GoTo' ? !!to : kind !== '/Thread' || a.has(N('F'));
+    checked.set(a,works); return works;
+  };
+  const triggers = owner => {
+    const events = context.lookup(owner.get(N('AA')));
+    if(events instanceof PDFDict) for(const [key,value] of events.entries()) if(!action(value)) events.delete(key);
+  };
+  triggers(node);
+  const annots = context.lookup(node.get(N('Annots')));
+  if(!(annots instanceof PDFArray)) return;
+  for(let i=annots.size()-1;i>=0;i--){
+    const annot = context.lookup(annots.get(i)); if(!(annot instanceof PDFDict)) continue;
+    let cut = false;
+    if(annot.has(N('Dest'))){
+      const to = destination(annot.get(N('Dest')));
+      if(to) annot.set(N('Dest'),to); else { annot.delete(N('Dest')); cut = true; }
+    }
+    if(annot.has(N('A')) && !action(annot.get(N('A')))){ annot.delete(N('A')); cut = true; }
+    triggers(annot);
+    if(cut && String(annot.get(N('Subtype'))) === '/Link' && !annot.has(N('Dest')) && !annot.has(N('A'))) annots.remove(i);
+  }
+}
+function detachOtherPages(src, indices){
+  const { PDFArray, PDFCatalog, PDFDict, PDFHexString, PDFName, PDFNumber, PDFPageLeaf, PDFPageTree, PDFStream, PDFString } = PDFLib;
+  const N = PDFName.of, context = src.context, find = value => context.lookup(value);
+  const sheets = src.getPages().map(page => page.node), kept = new Set(indices.map(i => sheets[i]));
+  // Named destinations live in the catalog, which is not copied. Resolve them now.
+  const bytesOf = name => String(name.asBytes());
+  let names = null;
+  const named = name => {
+    if(!names){
+      names = new Map();
+      const old = find(src.catalog.get(N('Dests'))), root = find(src.catalog.get(N('Names')));
+      if(old instanceof PDFDict) for(const [key,value] of old.entries()) names.set(bytesOf(key),value);
+      const branches = [root instanceof PDFDict ? root.get(N('Dests')) : undefined], seen = new Set();
+      while(branches.length){
+        const branch = find(branches.pop()); if(!(branch instanceof PDFDict) || seen.has(branch)) continue;
+        seen.add(branch);
+        const pairs = find(branch.get(N('Names'))), kids = find(branch.get(N('Kids')));
+        if(pairs instanceof PDFArray) for(let i=0;i+1<pairs.size();i+=2){ const key = find(pairs.get(i)); if(key?.asBytes) names.set(bytesOf(key),pairs.get(i+1)); }
+        if(kids instanceof PDFArray) branches.push(...kids.asArray());
+      }
+    }
+    return find(names.get(bytesOf(name)));
+  };
+  const destination = value => {
+    let to = find(value);
+    if(to instanceof PDFName || to instanceof PDFString || to instanceof PDFHexString) to = named(to);
+    if(to instanceof PDFDict) to = find(to.get(N('D')));
+    if(!(to instanceof PDFArray) || !to.size()) return null;
+    const page = to.get(0);
+    // A marker is already there when several links share one action.
+    const index = page instanceof PDFName ? keptIndex(page) : page instanceof PDFNumber ? page.asNumber() : sheets.indexOf(find(page));
+    if(!kept.has(sheets[index])) return null;
+    return context.obj([N(KEPT_PAGE+index), ...to.asArray().slice(1)]);
+  };
+  for(const node of kept) mapPageLinks(context,node,destination);
+
+  // Notes and form fields: a field may have widgets on several pages.
+  const annotations = node => { const list = find(node.get(N('Annots'))); return list instanceof PDFArray ? list.asArray().map(find) : []; };
+  const family = (nodes,skip) => {
+    const all = new Set();
+    for(const node of nodes) for(let item of annotations(node)) for(;item instanceof PDFDict && !all.has(item) && !skip?.has(item);item=find(item.get(N('Parent')))) all.add(item);
+    return all;
+  };
+  const gone = sheets.filter(node => !kept.has(node)), ours = family(kept), theirs = family(gone,ours);
+  // Some producers (jsPDF, FPDF) list the images of every page in one shared dictionary.
+  const shared = ['XObject','Pattern','Properties'].map(N), elsewhere = new Set();
+  for(const node of gone) for(const kind of shared){
+    const group = find(find(node.getInheritableAttribute(N('Resources')))?.get?.(kind));
+    if(group instanceof PDFDict) for(const value of group.values()) elsewhere.add(value);
+  }
+  const text = bytes => { let s = ''; for(let i=0;i<bytes.length;i+=8192) s += String.fromCharCode(...bytes.subarray(i,i+8192)); return s; };
+  const entries = (resources,kind) => { const group = find(resources.get(kind)); return group instanceof PDFDict ? group.entries() : []; };
+  const trimmed = new Set();
+  // Drops the entries of other pages that none of the owners' content names.
+  const trimResources = (resources,streams,owners) => {
+    if(!(resources instanceof PDFDict) || trimmed.has(resources)) return;
+    let drop = shared.flatMap(kind => entries(resources,kind).filter(([,value]) => elsewhere.has(value)).map(([key]) => ({ kind, key })));
+    if(!drop.length){ trimmed.add(resources); return; }
+    // Glyph procedures of such Type 3 fonts may draw from the page resources as well.
+    const isFormOf = item => item instanceof PDFStream && String(item.dict.get(N('Subtype'))) === '/Form' && (!item.dict.has(N('Resources')) || find(item.dict.get(N('Resources'))) === resources);
+    if(entries(resources,N('Font')).some(([,font]) => { font = find(font); return font instanceof PDFDict && String(font.get(N('Subtype'))) === '/Type3' && !font.has(N('Resources')); })) return;
+    const forms = entries(resources,N('XObject')).map(([key,value]) => ({ name:text(key.asBytes()), stream:find(value) })).filter(form => isFormOf(form.stream));
+    const used = new Set(), seen = new Set(), queue = [...streams];
+    try{
+      while(queue.length){
+        const stream = queue.pop();
+        if(stream instanceof PDFStream && !seen.has(stream)){
+          seen.add(stream);
+          if(String(find(stream.dict.get(N('DecodeParms')))).includes('/Predictor')) return;
+          for(const [,name] of text(PDFLib.decodePDFRawStream(stream).decode()).matchAll(/\/([^\x00\t\n\f\r ()<>\[\]{}\/%]+)/g)) used.add(name.replace(/#([0-9a-f]{2})/gi,(_,hex) => String.fromCharCode(parseInt(hex,16))));
+        }
+        if(!queue.length) queue.push(...forms.filter(form => used.has(form.name) && !seen.has(form.stream)).map(form => form.stream));
+      }
+    }catch(_){ return; }                     // unreadable content: keep whatever it might draw
+    drop = drop.filter(entry => !used.has(text(entry.key.asBytes())));
+    if(!drop.length) return;
+    const own = resources.clone(context), ref = context.register(own); trimmed.add(own);
+    for(const kind of new Set(drop.map(entry => entry.kind))){
+      const group = find(own.get(kind)).clone(context);
+      for(const entry of drop) if(entry.kind === kind) group.delete(entry.key);
+      own.set(kind,group);
+    }
+    for(const owner of [...owners,...forms.filter(form => seen.has(form.stream) && form.stream.dict.has(N('Resources'))).map(form => form.stream.dict)]) owner.set(N('Resources'),ref);
+  };
+
+  // Everything still reachable from the kept pages must lead to no other page.
+  const foreignTypes = new Set(['/Bead','/Thread','/DPart','/StructElem','/StructTreeRoot']);
+  const foreign = item => item instanceof PDFPageLeaf || item instanceof PDFPageTree || item instanceof PDFCatalog || theirs.has(item) || item instanceof PDFDict && foreignTypes.has(String(item.get(N('Type'))));
+  const queue = [], seen = new Set(), follow = item => { if(item instanceof PDFDict || item instanceof PDFArray || item instanceof PDFStream) queue.push(item); };
+  const resourcesOf = node => find(node.getInheritableAttribute(N('Resources'))), sharing = new Map();
+  for(const node of kept){
+    node.delete(N('B')); node.delete(N('DPart'));
+    const contents = find(node.get(N('Contents'))), resources = resourcesOf(node);
+    if(!sharing.has(resources)) sharing.set(resources,{ owners:[], streams:[] });
+    sharing.get(resources).owners.push(node);
+    sharing.get(resources).streams.push(...(contents instanceof PDFArray ? contents.asArray().map(find) : [contents]));
+  }
+  for(const [resources,{ owners, streams }] of sharing) trimResources(resources,streams,owners);
+  for(const node of kept){ follow(resourcesOf(node)); queue.push(node); }
+  while(queue.length){
+    const item = queue.pop(); if(seen.has(item)) continue;
+    seen.add(item);
+    if(item instanceof PDFArray){
+      for(let i=item.size()-1;i>=0;i--){ const value = find(item.get(i)); if(foreign(value)) item.remove(i); else follow(value); }
+      continue;
+    }
+    const dict = item instanceof PDFStream ? item.dict : item;
+    if(item instanceof PDFStream) trimResources(find(dict.get(N('Resources'))),[item],[dict]);
+    if(ours.has(dict)){
+      const kids = find(dict.get(N('Kids')));
+      if(kids instanceof PDFArray) for(let i=kids.size()-1;i>=0;i--) if(!ours.has(find(kids.get(i)))) kids.remove(i);
+    }
+    for(const [key,entry] of dict.entries()){
+      if(kept.has(dict) && key === N('Parent')) continue;
+      const value = find(entry); if(foreign(value)) dict.delete(key); else follow(value);
+    }
+  }
+}
+function linkCopiedPages(out, list){
+  const { PDFArray, PDFDict, PDFName } = PDFLib, N = PDFName.of, context = out.context, copies = out.getPages();
+  copies.forEach((page,n) => {
+    mapPageLinks(context,page.node,value => {
+      const to = context.lookup(value), index = to instanceof PDFArray ? keptIndex(to.get(0)) : -1, { docId, srcIndex } = list[n];
+      if(index < 0) return to;               // linked already through a shared action
+      // A repeated page that links to itself stays on its own copy.
+      const target = srcIndex === index ? n : list.findIndex(p => p.docId === docId && p.srcIndex === index);
+      to.set(0,copies[target].ref); return to;
+    });
+    const annots = context.lookup(page.node.get(N('Annots')));
+    if(annots instanceof PDFArray) for(const value of annots.asArray()){ const annot = context.lookup(value); if(annot instanceof PDFDict) annot.set(N('P'),page.ref); }
+  });
 }
 
 function downloadPdf(bytes,name){

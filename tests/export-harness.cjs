@@ -46,12 +46,12 @@ function createExport(){
  };
 }
 async function texts(bytes){
- const M=await mupdf,doc=M.Document.openDocument(bytes,'application/pdf'),out=[];
+ const M=await mupdf,doc=M.Document.openDocument(new Uint8Array(bytes),'application/pdf'),out=[];
  try{for(let i=0;i<doc.countPages();i++){const page=doc.loadPage(i),text=page.toStructuredText();out.push(text.asText());text.destroy();page.destroy();}return out;}
  finally{doc.destroy();}
 }
 async function pixels(bytes,{page:index=0,scale=1}={}){
- const M=await mupdf,doc=M.Document.openDocument(bytes,'application/pdf'),page=doc.loadPage(index),pix=page.toPixmap([scale,0,0,scale,0,0],M.ColorSpace.DeviceRGB,false,true);
+ const M=await mupdf,doc=M.Document.openDocument(new Uint8Array(bytes),'application/pdf'),page=doc.loadPage(index),pix=page.toPixmap([scale,0,0,scale,0,0],M.ColorSpace.DeviceRGB,false,true);
  try{return {width:pix.getWidth(),height:pix.getHeight(),stride:pix.getStride(),data:pix.getPixels().slice()};}finally{pix.destroy();page.destroy();doc.destroy();}
 }
 module.exports={createExport,texts,pixels,mupdf,native};
