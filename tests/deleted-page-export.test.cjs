@@ -100,6 +100,20 @@ test('links follow their pages through reordering, copies and merged files',asyn
  assert.equal((await dump(twice)).pageObjects,3);
 });
 
+test('a page listed twice in the file can lose either place, and its links stay on what is left',async()=>{
+ // PyMuPDF copy_page() writes this: pages 1 and 4 are one and the same object.
+ const h=createExport(),P=h.P,N=P.PDFName.of,doc=await P.PDFDocument.create(),font=await doc.embedFont(P.StandardFonts.Helvetica),labels=['ONE','TWO','THREE'];
+ const pages=labels.map(label=>{const page=doc.addPage(h.size(200,200));page.drawText(label,{x:20,y:100,size:12,font});return page;});
+ pages.forEach((page,from)=>page.node.set(N('Annots'),doc.context.obj([...pages,3].map((to,i)=>({Type:'Annot',Subtype:'Link',NM:P.PDFString.of(`${from}-${i}`),Rect:[0,0,9,9],Dest:[to.ref||to,N('Fit')]})))));
+ const root=doc.catalog.lookup(N('Pages')),kids=root.lookup(N('Kids')).asArray();root.set(N('Kids'),doc.context.obj([kids[0],kids[1],kids[2],kids[0]]));root.set(N('Count'),P.PDFNumber.of(4));
+ const list=await h.open('twice',await doc.save()),at=[0,1,2,0];assert.equal(list.length,4);
+ for(const chosen of [[1,2,3],[0,1,2],[3],[0],[2,3],[3,1],[3,2,1],[1,2],[3,0,1]]){
+  const saved=await h.save(chosen.map(i=>list[i])),out=await dump(saved),shown=chosen.map(i=>at[i]);
+  assert.deepEqual((await texts(saved)).map(text=>text.trim()),shown.map(i=>labels[i]),String(chosen));assert.equal(out.pageObjects,chosen.length,String(chosen));
+  for(const from of new Set(shown))for(let i=0;i<4;i++){const link=out.links[`${from}-${i}`];assert.equal(link&&shown[link-1],shown.includes(at[i])?at[i]:undefined,`${chosen}: link ${from}-${i}`);}
+ }
+});
+
 test('a PDF reader resolves the remaining links to the right pages',async()=>{
  const h=createExport(),pages=await h.open('report',await report(h)),saved=await h.save(pages.filter(p=>p.srcIndex!==2)),M=await mupdf,doc=M.Document.openDocument(saved,'application/pdf'),page=doc.loadPage(0);
  try{

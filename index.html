@@ -3665,7 +3665,9 @@ function detachOtherPages(src, indices){
     // A marker is already there when several links share one action.
     const index = page instanceof PDFName ? keptIndex(page) : page instanceof PDFNumber ? page.asNumber() : sheets.indexOf(find(page));
     if(!kept.has(sheets[index])) return null;
-    return context.obj([N(KEPT_PAGE+index), ...to.asArray().slice(1)]);
+    // A file may list one page twice. Name a place that is saved.
+    const saved = indices.includes(index) ? index : indices.find(i => sheets[i] === sheets[index]);
+    return context.obj([N(KEPT_PAGE+saved), ...to.asArray().slice(1)]);
   };
   for(const node of kept) mapPageLinks(context,node,destination);
 
