@@ -161,3 +161,20 @@ test('a page subset keeps the state of its own layers and no layer name of the p
  }
  const complete=await h.build([0,1,2].map(n=>row('named',n,n)));assert.equal(complete.catalog.lookup(N('OCProperties')).lookup(N('OCGs')).size(),10,'A complete document keeps every layer');
 });
+
+test('a layer group stored as an object of its own leaves no label of the pages left out',async()=>{
+ const doc=await P.PDFDocument.create(),ref=value=>doc.context.register(doc.context.obj(value)),layers=[0,1,2].map(n=>ref({Type:'OCG',Name:P.PDFString.of('P'+n+'-LAYER')}));
+ layers.forEach((layer,n)=>{const page=doc.addPage([400,300]);page.drawText('PAGE'+n,{x:30,y:30,size:18});page.node.Resources().set(N('Properties'),doc.context.obj({Own:layer}));page.pushOperators(P.PDFOperator.of('/OC /Own BDC'));page.drawText('TEXT'+n,{x:30,y:210,size:18});page.pushOperators(P.PDFOperator.of('EMC'));});
+ // The same groups are listed twice, as viewers may keep one order for several configurations.
+ const groups=layers.map((layer,n)=>ref([P.PDFString.of('P'+n+'-GROUP'),layer]));
+ doc.catalog.set(N('OCProperties'),doc.context.obj({OCGs:layers,D:{Order:groups},Configs:[{Order:groups}]}));
+ const h=buildClient(new Map([['groups',{libBytes:await doc.save(),count:3}]]));
+ for(const wanted of [[0],[2],[0,1]]){
+  const out=await h.build(wanted.map((n,i)=>row('groups',n,i))),bytes=await out.save({useObjectStreams:false}),saved=await P.PDFDocument.load(bytes);
+  const file=saved.context.enumerateIndirectObjects().map(([,value])=>String(value)).join('\n');
+  assert.deepEqual([...new Set(file.match(/P\d-[A-Z]+/g))].sort(),wanted.flatMap(n=>['P'+n+'-GROUP','P'+n+'-LAYER']),'names in pages '+wanted);
+  const settings=saved.catalog.lookup(N('OCProperties'));
+  for(const config of [settings.lookup(N('D')),settings.lookup(N('Configs')).lookup(0)])assert.equal(config.lookup(N('Order')).size(),wanted.length);
+  assert.match(await text(bytes),new RegExp('PAGE'+wanted[0]+'[\\s\\S]*TEXT'+wanted[0]+'|TEXT'+wanted[0]+'[\\s\\S]*PAGE'+wanted[0]));
+ }
+});

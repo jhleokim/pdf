@@ -899,7 +899,6 @@ function turnMarkup(a, turn){
   }
   [a.nx,a.ny,a.nw,a.nh] = box(a.nx,a.ny,a.nw,a.nh);
   if(a.quads) a.quads = a.quads.map(q => { const [x,y,w,h] = box(q.x,q.y,q.w,q.h); return { x, y, w, h }; });
-  if(a.shape === 'redaction'){ a.nx = Math.max(0,a.nx); a.ny = Math.max(0,a.ny); }   // rounding at the page edge
   if(a.shape === 'image') a.turn = ((a.turn||0) + turn) % 360;
 }
 // Typed text stays upright, editable and in proportion; its centre follows the content.

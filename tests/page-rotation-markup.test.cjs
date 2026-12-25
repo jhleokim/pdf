@@ -31,6 +31,18 @@ test('a mask drawn before a page turn still deletes the same text from the saved
  assert.deepEqual(leaks,[],'masked text is still in the saved file');
 });
 
+test('a mask hanging over the page edge covers no more and no less after the page is turned and turned back',async()=>{
+ const h=createExport(),P=h.P,doc=await P.PDFDocument.create(),font=await doc.embedFont(P.StandardFonts.Helvetica),paper=doc.addPage(h.size(600,800));
+ for(let n=0;n<10;n++)paper.drawText('W'+n,{x:15+n*60,y:400,size:12,font});
+ const bytes=await doc.save(),mask={id:'m',shape:'redaction',nx:.82,ny:.4,nw:.32,nh:.2},near=(a,b)=>Math.abs(a-b)<1e-9;
+ for(const turns of [[],[180],[90],[90,-90],[90,90,-90,-90],[270,90],[180,180]]){
+  const [page]=await h.open('edge',bytes);page.annots=[clone(mask)];for(const turn of turns)h.rotate([page],turn);
+  const [text]=await texts(await h.save([page]));
+  assert.deepEqual([...text.matchAll(/W\d/g)].map(m=>m[0]).sort(),['W0','W1','W2','W3','W4','W5','W6','W7'],'turns '+turns);
+  if(page.rotation===0)for(const key of ['nx','ny','nw','nh'])assert.ok(near(page.annots[0][key],mask[key]),key+' after '+turns+': '+page.annots[0][key]);
+ }
+});
+
 const base={stroke:'#bf342e',fill:'#3b6fb6',lineWidth:4,dash:'solid',opacity:1};
 const shapes={
  redaction:{shape:'redaction',nx:.1,ny:.1,nw:.5,nh:.08},
