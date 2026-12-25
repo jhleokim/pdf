@@ -54,3 +54,10 @@ test('the check before saving says that restrictions will be gone',async()=>{
  vm.runInContext(source.slice(source.indexOf('async function documentPreflight('),source.indexOf('async function confirmDocumentExport(')),context);
  assert.equal((await context.documentPreflight([{docId:'a',srcIndex:0}])).length,1);assert.equal((await context.documentPreflight([{docId:'b',srcIndex:0}])).length,0);
 });
+
+test('the check before saving is not inside the Pro panel, which is hidden in Basic mode',()=>{
+ // A modal dialog under a hidden parent is never drawn, but still blocks the whole page.
+ const html=fs.readFileSync(path.join(__dirname,'../index.html'),'utf8'),panel=html.slice(html.indexOf('<!-- pro-panel:start -->'),html.indexOf('<!-- pro-panel:end -->'));
+ assert.ok(panel.includes('id="proPanel"')&&panel.includes('id="privacySection"'));
+ assert.ok(!panel.includes('id="documentCheckDialog"'));assert.equal(html.split('<dialog id="documentCheckDialog"').length,2);
+});

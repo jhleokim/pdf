@@ -1863,7 +1863,6 @@ body[data-mode=pro] .tools #btnSave{border-radius:var(--r-md)}
   <div class="privacy-scroll" id="privacyScroll"><div id="privacyPaper"><canvas id="privacyCanvas"></canvas><svg id="privacyOverlay" aria-label="드래그하여 개인정보 영역 지정"></svg></div></div>
   <footer><span id="privacyEditStatus" role="status"></span><button type="button" class="btn primary" id="privacyDone">완료</button></footer>
 </dialog>
-<dialog id="documentCheckDialog" class="document-check-dialog" aria-labelledby="documentCheckTitle"><h2 id="documentCheckTitle">저장 전 확인</h2><div id="documentCheckWarnings"></div><label><input type="checkbox" id="documentCheckAccept">변경 사항을 확인했습니다</label><footer><button type="button" class="btn" id="documentCheckCancel">돌아가기</button><button type="button" class="btn primary" id="documentCheckContinue" disabled>계속</button></footer></dialog>
 <details class="pro-section">
         <summary><span class="pro-section-icon"><svg class="ic" aria-hidden="true"><use href="#i-rect"/></svg></span><span>페이지 규격<small id="proPageSummary">사용 안 함</small></span><svg class="ic pro-chevron" aria-hidden="true"><use href="#i-chev-up"/></svg></summary>
         <div class="pro-section-body">
@@ -5321,6 +5320,7 @@ Apache License
   </div>
   <footer class="pdf-save-actions"><button class="btn" id="basicSaveBack">계속 편집</button><button class="btn primary" id="basicSaveDownload" disabled><svg class="ic"><use href="#i-save"/></svg><span id="basicSaveDownloadLabel">준비 중…</span></button></footer>
 </dialog>
+<dialog id="documentCheckDialog" class="document-check-dialog" aria-labelledby="documentCheckTitle"><h2 id="documentCheckTitle">저장 전 확인</h2><div id="documentCheckWarnings"></div><label><input type="checkbox" id="documentCheckAccept">변경 사항을 확인했습니다</label><footer><button type="button" class="btn" id="documentCheckCancel">돌아가기</button><button type="button" class="btn primary" id="documentCheckContinue" disabled>계속</button></footer></dialog>
 <!-- save-dialog:end -->
 <!-- print-dialog:start -->
 <dialog id="printDialog" class="pdf-save-dialog" aria-labelledby="printTitle" aria-describedby="printSummary">
