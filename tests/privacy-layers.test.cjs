@@ -120,3 +120,44 @@ test('a complete unmasked single-source export retains layer configuration and o
  const out=await h.build([row('layered',0,1),row('layered',1,2)]);
  assert.equal(out.catalog.has(N('OCProperties')),true);assert.equal(await text(await out.save()),'PUBLIC\n\n');assert.equal(h.copies,0);assert.equal(h.loads,1);
 });
+
+// Drawings often name a layer after what it shows. Every page here has its own layers.
+async function named(){
+ const doc=await P.PDFDocument.create(),ctx=doc.context,text=value=>P.PDFString.of(value),layers=[];
+ for(let n=0;n<3;n++){
+  const page=doc.addPage([400,300]),make=name=>ctx.register(ctx.obj({Type:'OCG',Name:ctx.register(text(`P${n}-${name}`)),Usage:{CreatorInfo:{Creator:text(`P${n}-MADE-${name}`),Subtype:'Artwork'}}}));
+  const [shown,hidden,member]=layers[n]=['SHOWN','HIDDEN','MEMBER'].map(make);
+  page.drawText('PAGE'+n,{x:30,y:30,size:18});
+  page.node.Resources().set(N('Properties'),ctx.obj({Shown:shown,Hidden:hidden,Either:ctx.obj({Type:'OCMD',OCGs:[member,hidden],P:'AnyOn'})}));
+  for(const [name,y] of [['Shown',80],['Hidden',140],['Either',200]]){page.pushOperators(P.PDFOperator.of(`/OC /${name} BDC`));page.drawText(`TEXT${n}-${name}`,{x:30,y,size:18});page.pushOperators(P.PDFOperator.of('EMC'));}
+ }
+ const all=layers.flat(),unused=ctx.register(ctx.obj({Type:'OCG',Name:text('P9-UNUSED')})),config=()=>ctx.obj({BaseState:'ON',OFF:layers.map(l=>l[1]),ON:layers.map(l=>l[0]),Locked:layers.map(l=>l[2]),
+  // A layer with its children, and groups that have only a label.
+  Order:[...layers.map((l,n)=>ctx.obj([text(`P${n}-GROUP`),l[0],[l[1],l[2]]])),unused,[text('P9-GROUP')]],RBGroups:[[layers[0][0],layers[1][0]],[layers[2][0],layers[2][2]]],
+  AS:[{Event:'View',Category:['View'],OCGs:[...all,unused]}]});
+ doc.catalog.set(N('OCProperties'),ctx.obj({OCGs:[...all,unused],D:ctx.register(config()),Configs:[config()]}));
+ return doc;
+}
+test('a page subset keeps the state of its own layers and no layer name of the pages left out',async()=>{
+ const original=await named(),source={libBytes:await original.save(),count:3},h=buildClient(new Map([['named',source]]));
+ const before=[];for(let n=0;n<3;n++){const one=await P.PDFDocument.load(source.libBytes);while(one.getPageCount()>n+1)one.removePage(n+1);while(one.getPageCount()>1)one.removePage(0);before.push(await text(await one.save()));}
+ before.forEach((shown,n)=>assert.deepEqual(['PAGE'+n,`TEXT${n}-Shown`,`TEXT${n}-Hidden`].map(value=>shown.includes(value)),[true,true,false],'layer states of the source'));
+ for(const wanted of [[0],[1],[2],[0,2],[2,1]]){
+  const out=await h.build(wanted.map((n,i)=>row('named',n,i))),bytes=await out.save({useObjectStreams:false}),saved=await P.PDFDocument.load(bytes),find=value=>saved.context.lookup(value);
+  // Every string in the file, also of objects nothing refers to.
+  const file=saved.context.enumerateIndirectObjects().map(([,value])=>String(value)).join('\n');
+  assert.deepEqual([...new Set(file.match(/P\d-[A-Z]+/g))].map(name=>Number(name[1])).filter(n=>!wanted.includes(n)),[],'names of other pages in '+wanted);
+  assert.equal(await text(bytes),before[wanted[0]],'layers of page '+wanted[0]);
+  const settings=saved.catalog.lookup(N('OCProperties')),name=ref=>find(find(ref).get(N('Name'))).asString(),each=list=>Array.from(list.asArray(),name),labels=list=>Array.from(list.asArray(),entry=>{const item=find(entry);return item instanceof P.PDFArray?labels(item):item instanceof P.PDFString?item.asString():name(entry);});
+  const every=(...kinds)=>[0,1,2].filter(n=>wanted.includes(n)).flatMap(n=>kinds.map(kind=>`P${n}-${kind}`));
+  assert.deepEqual(each(settings.lookup(N('OCGs'))),every('SHOWN','HIDDEN','MEMBER'));
+  for(const config of [settings.lookup(N('D')),settings.lookup(N('Configs')).lookup(0)]){
+   assert.deepEqual(['ON','OFF','Locked'].map(key=>each(config.lookup(N(key)))),[every('SHOWN'),every('HIDDEN'),every('MEMBER')]);
+   assert.deepEqual(labels(config.lookup(N('Order'))),[0,1,2].filter(n=>wanted.includes(n)).map(n=>[`P${n}-GROUP`,`P${n}-SHOWN`,[`P${n}-HIDDEN`,`P${n}-MEMBER`]]));
+   assert.deepEqual(labels(config.lookup(N('RBGroups'))),[every('SHOWN').filter(v=>v[1]!=='2'),wanted.includes(2)?['P2-SHOWN','P2-MEMBER']:[]].filter(group=>group.length));
+   const automatic=config.lookup(N('AS')).lookup(0);assert.deepEqual(each(automatic.lookup(N('OCGs'))),every('SHOWN','HIDDEN','MEMBER'));assert.equal(String(automatic.lookup(N('Category'))),'[ /View ]');
+  }
+  const own=out.getPage(0).node.Resources().lookup(N('Properties')).get(N('Hidden'));assert.ok(out.catalog.lookup(N('OCProperties')).lookup(N('D')).lookup(N('OFF')).asArray().includes(own),'page and settings share one layer');
+ }
+ const complete=await h.build([0,1,2].map(n=>row('named',n,n)));assert.equal(complete.catalog.lookup(N('OCProperties')).lookup(N('OCGs')).size(),10,'A complete document keeps every layer');
+});

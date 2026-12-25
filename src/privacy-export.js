@@ -24,9 +24,24 @@
       const node=copier.copy(originals[index].node);
       pages.push(PDFLib.PDFPage.of(node,target.context.register(node),target));
     }
-    const key=PDFLib.PDFName.of('OCProperties');
-    target.catalog.set(key,copier.copy(source.catalog.get(key)));
+    copyLayerSettings(copier,source,target);
     signal?.throwIfAborted();return pages;
+  }
+  // A layer that no copied page refers to belongs to the pages left out. Its name may tell
+  // what they showed, so it is not copied. The layers in use keep their state and order.
+  function copyLayerSettings(copier,source,target){
+    const {PDFArray,PDFDict,PDFName,PDFNull,PDFString,PDFHexString}=PDFLib,key=PDFName.of('OCProperties'),type=PDFName.of('Type'),isLayer=item=>item instanceof PDFDict&&String(item.get(type))==='/OCG';
+    for(const [ref,item] of source.context.enumerateIndirectObjects())if(isLayer(item)&&!copier.traversedObjects.has(ref))copier.traversedObjects.set(ref,PDFNull);
+    const settings=copier.copy(source.catalog.get(key)),checked=new Map();
+    const clean=value=>{                       // true: a group without layers, at most its label
+      const item=target.context.lookup(value);if(checked.has(item))return checked.get(item);checked.set(item,false);
+      if(item instanceof PDFDict&&!isLayer(item))item.values().forEach(clean);
+      if(!(item instanceof PDFArray))return false;
+      for(let i=item.size()-1;i>=0;i--)if(item.get(i)===PDFNull||clean(item.get(i)))item.remove(i);
+      const empty=item.asArray().every(entry=>entry instanceof PDFString||entry instanceof PDFHexString);
+      checked.set(item,empty);return empty;
+    };
+    clean(settings);target.catalog.set(key,settings);
   }
   async function assertSupportedSource(source,signal,parsed){
     signal?.throwIfAborted();if(!source)throw Error('처리할 원본 문서를 확인하지 못했습니다.');
