@@ -370,7 +370,7 @@ function select(idx, e){
 /* ════════════════════════════════════════════════════════════
    미리보기
    ════════════════════════════════════════════════════════════ */
-let pvToken = 0, pvZoom = 1, pvFitScale = 1, pvScale = 1, pvPointWidth=595, pvRenderTask=null;
+let pvToken = 0, pvZoom = 1, pvFitScale = 1, pvScale = 1, pvPointWidth=595, pvPointHeight=842, pvRenderTask=null;
 const PV_ZOOM_MIN = 0.4, PV_ZOOM_MAX = 8;
 const previewVisible = () => !$('previewPanel').hidden &&
   !(mainEl.classList.contains('preview-off')) &&
@@ -431,7 +431,7 @@ async function showPreview(p){
   $('pvZoomVal').textContent = Math.round(pvZoom * 100) + '%';
   $('annoBar').hidden = false;
   pvScale = cssScale;                         // pt → CSS px
-  pvPointWidth=probe.width*(page.userUnit||1);
+  pvPointWidth=probe.width*(page.userUnit||1);pvPointHeight=probe.height*(page.userUnit||1);
   layoutOverlay(c.width, c.height);
   renderAnnots();
   if(typeof syncLineEditMode==='function')syncLineEditMode();
@@ -505,7 +505,7 @@ const cloudRadius = (w, h) => Math.max(5, Math.min(16, Math.min(w, h)/8));
 function fixAspect(a, w, h){
   const st = stamps.get(a.stamp); if(!st) return;
   const px = Math.abs(a.nw) * w;
-  a.nh = (px / st.ratio) / h;
+  a.nh = (a.turn%180 ? px * st.ratio : px / st.ratio) / h;
 }
 
 function annoToSVG(a, w, h, rotation=0){
@@ -518,10 +518,13 @@ function annoToSVG(a, w, h, rotation=0){
   if(a.shape === 'image'){
     const st = stamps.get(a.stamp);
     el = document.createElementNS(SVGNS,'image');
+    // A photo pasted before the page was turned lies on its side with the page.
+    const cx = x+bw/2, cy = y+bh/2, side = a.turn%180, iw = Math.abs(side?bh:bw), ih = Math.abs(side?bw:bh);
     el.setAttributeNS('http://www.w3.org/1999/xlink','href', st ? st.url : '');
     el.setAttribute('href', st ? st.url : '');
-    el.setAttribute('x', Math.min(x, x+bw)); el.setAttribute('y', Math.min(y, y+bh));
-    el.setAttribute('width', Math.abs(bw)); el.setAttribute('height', Math.abs(bh));
+    el.setAttribute('x', cx-iw/2); el.setAttribute('y', cy-ih/2);
+    el.setAttribute('width', iw); el.setAttribute('height', ih);
+    if(a.turn) el.setAttribute('transform', `rotate(${a.turn} ${cx} ${cy})`);
     el.setAttribute('preserveAspectRatio','none');
     el.setAttribute('opacity', a.opacity);
     el.setAttribute('class','anno'); el.dataset.uid = a.id;
@@ -643,7 +646,7 @@ $('pvOverlay').addEventListener('pointerdown', e => {
       stroke: annoStyle.stroke, fill: annoStyle.fill, lineWidth: annoStyle.lineWidth,
       dash: annoStyle.dash, opacity: annoStyle.opacity };
     if(a.shape==='highlight'){a.stroke='none';a.lineWidth=0;a.fill||='#ffe082';}
-    if(a.shape==='arrow'){a.fill=null;a.opacity=1;a.pageWidth=pvPointWidth;}
+    if(a.shape==='arrow'){a.fill=null;a.opacity=1;a.pageWidth=pvPointWidth;a.pageHeight=pvPointHeight;}
     curAnnots().push(a); selAnno = a.id;
     drag = { mode:'create', a, sx: pt.x, sy: pt.y };
   }
@@ -802,11 +805,15 @@ function remove(list){
 }
 function rotate(list, deg){
   if(document.body.classList.contains('is-busy'))return;
-  if(!list.length) return;
+  if(!list.length || !Number.isInteger(deg/90)) return;
   if(typeof deferHistoryEdit==='function'&&deferHistoryEdit(()=>rotate(list,deg)))return;
   if(typeof finishTextEdit==='function'&&!finishTextEdit(true))return;
   const history=typeof captureEditHistory==='function'?captureEditHistory():null;
-  list.forEach(p => p.rotation = ((p.rotation + deg) % 360 + 360) % 360);
+  const turn = (deg % 360 + 360) % 360;
+  list.forEach(p => {
+    for(const a of p.annots||[]) turnMarkup(a, turn);
+    p.rotation = (p.rotation + turn) % 360;
+  });
   const keep = new Set(list.map(p => p.uid));
   render();
   pages.forEach(p => { if(keep.has(p.uid)) p.el.classList.add('selected'); });
@@ -814,6 +821,33 @@ function rotate(list, deg){
   if(shown && keep.has(shown.uid)) showPreview(shown);
   syncCounts();
   if(typeof commitEditHistory==='function')commitEditHistory(history,'페이지 회전');
+}
+// Markup is stored in normalized display coordinates, so it has to turn with the
+// page. A mask left behind would keep the original text in the saved file.
+function turnMarkup(a, turn){
+  if(!turn || a.lineEdit) return;            // corrected lines use the source orientation
+  const box = (x,y,w,h) => turn === 90 ? [1-y-h,x,h,w] : turn === 180 ? [1-x-w,1-y-h,w,h] : [y,1-x-w,h,w];
+  const swapPaper = () => { if(turn !== 180 && a.pageHeight) [a.pageWidth,a.pageHeight] = [a.pageHeight,a.pageWidth]; };
+  if(a.shape === 'text'){
+    // Typed text stays upright, editable and in proportion; its centre follows the content.
+    if(!(a.pageWidth > 0 && a.pageHeight > 0)) return;
+    const [cx,cy] = box(a.nx+a.nw/2, a.ny+a.nh/2, 0, 0), before = [a.pageWidth,a.pageHeight];
+    swapPaper();
+    const w = a.nw*before[0]/a.pageWidth, h = a.nh*before[1]/a.pageHeight, fit = Math.min(1, 1/w, 1/h);
+    a.nw = w*fit; a.nh = h*fit;
+    if(a.maxWidth) a.maxWidth = Math.min(a.maxWidth, a.pageWidth-16);   // wrap inside the turned page when edited again
+    a.nx = clamp(cx-a.nw/2, 0, 1-a.nw); a.ny = clamp(cy-a.nh/2, 0, 1-a.nh);
+    return;
+  }
+  if(a.shape === 'arrow'){
+    const [x,y] = box(a.nx,a.ny,0,0), [ex,ey] = box(a.nx+a.nw,a.ny+a.nh,0,0);
+    Object.assign(a, { nx:x, ny:y, nw:ex-x, nh:ey-y }); swapPaper();
+    return;
+  }
+  [a.nx,a.ny,a.nw,a.nh] = box(a.nx,a.ny,a.nw,a.nh);
+  if(a.quads) a.quads = a.quads.map(q => { const [x,y,w,h] = box(q.x,q.y,q.w,q.h); return { x, y, w, h }; });
+  if(a.shape === 'redaction'){ a.nx = Math.max(0,a.nx); a.ny = Math.max(0,a.ny); }   // rounding at the page edge
+  if(a.shape === 'image') a.turn = ((a.turn||0) + turn) % 360;
 }
 
 /* ── 순서 변경 공통 커밋 ── */
@@ -1173,11 +1207,12 @@ async function bakeAnnots(outDoc, pg, p, imgCache, signal){
       const st = stamps.get(a.stamp); if(!st) continue;
       const emb = await embedStamp(outDoc, st, imgCache);
       // 페이지 /Rotate가 나중에 적용되므로, 그 반대로 미리 돌려 화면과 같은 방향으로 보이게 한다
+      const A = (R - (a.turn||0) + 360) % 360;
       let x = X, y = Y, w = W, h = H;
-      if(R === 90){ w = H; h = W; x = X + W; y = Y; }
-      else if(R === 180){ x = X + W; y = Y + H; }
-      else if(R === 270){ w = H; h = W; x = X; y = Y + H; }
-      pg.drawImage(emb, { x, y, width:w, height:h, rotate: degrees(R),
+      if(A === 90){ w = H; h = W; x = X + W; y = Y; }
+      else if(A === 180){ x = X + W; y = Y + H; }
+      else if(A === 270){ w = H; h = W; x = X; y = Y + H; }
+      pg.drawImage(emb, { x, y, width:w, height:h, rotate: degrees(A),
         opacity: a.opacity < 1 ? a.opacity : undefined });
       continue;
     }
