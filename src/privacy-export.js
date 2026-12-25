@@ -2,7 +2,11 @@
 (function(root){
   'use strict';
   const isMasked=pages=>pages.some(p=>p.annots?.some(a=>a.shape==='redaction'));
-  const maskKey=p=>JSON.stringify([p.docId,p.srcIndex,p.rotation,(p.annots||[]).filter(a=>a.shape==='redaction').map(a=>[a.nx,a.ny,a.nw,a.nh])]);
+  // Turning a page and turning it back leaves a coordinate about 1e-16 off. Compare on a grid
+  // of 1e-9 of the page, far finer than any edit. With a power of two, no pixel fraction or
+  // short decimal lies halfway between two steps, where such a residue would still show.
+  const gridStep=value=>Math.round(value*2**30);
+  const maskKey=p=>JSON.stringify([p.docId,p.srcIndex,p.rotation,(p.annots||[]).filter(a=>a.shape==='redaction').map(a=>[a.nx,a.ny,a.nw,a.nh].map(gridStep))]);
   const currentOCR=(record,page)=>page.uid!=null&&record.uid===page.uid&&record.privacyKey===maskKey(page)&&record.words?.some(w=>w.text?.trim());
   const layerChecks=new WeakMap();
   const hasLayers=doc=>doc.catalog.has(PDFLib.PDFName.of('OCProperties'));
@@ -93,6 +97,6 @@
     return clean;
   }
   const inherit=(target,source)=>{if(safe.has(source))safe.add(target);return target;};
-  root.PDFPrivacy={isMasked,maskKey,nativeRecord,flatten,redact,cached,clearCache,inherit,hasLayers,copyLayeredPages,assertSupportedSource,assertSupportedSources};
+  root.PDFPrivacy={isMasked,gridStep,maskKey,nativeRecord,flatten,redact,cached,clearCache,inherit,hasLayers,copyLayeredPages,assertSupportedSource,assertSupportedSources};
   if(typeof module!=='undefined')module.exports={isMasked,maskKey,nativeRecord,currentOCR};
 })(globalThis);

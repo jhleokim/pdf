@@ -81,6 +81,22 @@ function createExport(){
   async save(list){return new Uint8Array(await (await this.build(list)).save({useObjectStreams:true,updateFieldAppearances:false}));}
  };
 }
+// The record of a finished recognition and the checks the app makes before it uses one.
+function ocrTool(h){
+ const tools=read('src/pro-tools-ui.js'),options={deskewAngles:{},deskewCropByPage:{},optimize:true,maxDimension:2400,margins:[0,0,0,0],paper:'original'};
+ h.run("const PADDLE_MODEL_CACHE_TAG='test',stampMarks=[],currentStamp=()=>null;let ocrRecords=[],ocrAccepted=false;",'ocr-tool');
+ h.run(cut(tools,'function ocrValidWord(','function configureLocalOCR(')+cut(tools,'function ocrKey(','function syncToolsState('),'pro-tools-ui.js');
+ return {
+  recognize:page=>h.run(`(p,o)=>{ocrAccepted=true;ocrRecords=[{uid:p.uid,key:ocrKey(p,o),privacyKey:PDFPrivacy.isMasked([p])?PDFPrivacy.maskKey(p):null,source:'tesseract',words:[{text:'계약',box:[.1,.1,.3,.2]}]}];}`)(page,options),
+  // The save dialog and the Pro result refuse outdated text; the preview leaves it out.
+  stale(page){
+   const read=strict=>h.run('(p,o,strict)=>readToolOptions(o,strict,[p]).ocr.length')(page,{...options},strict);let error='';
+   try{read(true);}catch(problem){error=problem.message;}
+   if(/다시 인식/.test(error)!==(read(false)===0))throw Error('The checks disagree: '+error);
+   return !!error;
+  }
+ };
+}
 async function texts(bytes){
  const M=await mupdf,doc=M.Document.openDocument(new Uint8Array(bytes),'application/pdf'),out=[];
  try{for(let i=0;i<doc.countPages();i++){const page=doc.loadPage(i),text=page.toStructuredText();out.push(text.asText());text.destroy();page.destroy();}return out;}
@@ -90,4 +106,4 @@ async function pixels(bytes,{page:index=0,scale=1}={}){
  const M=await mupdf,doc=M.Document.openDocument(new Uint8Array(bytes),'application/pdf'),page=doc.loadPage(index),pix=page.toPixmap([scale,0,0,scale,0,0],M.ColorSpace.DeviceRGB,false,true);
  try{return {width:pix.getWidth(),height:pix.getHeight(),stride:pix.getStride(),data:pix.getPixels().slice()};}finally{pix.destroy();page.destroy();doc.destroy();}
 }
-module.exports={createExport,texts,pixels,mupdf,native};
+module.exports={createExport,ocrTool,texts,pixels,mupdf,native};

@@ -1,7 +1,7 @@
 /* Markup is stored in display coordinates. Turning a page after marking it must keep
    every mark on the same content, above all the masks that delete private text. */
 const test=require('node:test'),assert=require('node:assert/strict');
-const {createExport,texts,pixels}=require('./export-harness.cjs');
+const {createExport,texts,pixels,ocrTool}=require('./export-harness.cjs');
 const TURNS=[90,-90,180,270];
 const clone=value=>JSON.parse(JSON.stringify(value));
 
@@ -164,4 +164,42 @@ test('corrected PDF lines keep their source coordinates; undo and redo restore m
 test('an angle that is not a quarter turn changes neither the page nor its marks',()=>{
  const h=createExport(),page={uid:'p',docId:'d',srcIndex:0,rotation:90,annots:[clone(shapes.redaction)]},before=clone(page.annots);
  for(const angle of [NaN,Infinity,45]){h.rotate([page],angle);assert.equal(page.rotation,90);assert.deepEqual(clone(page.annots),before);}
+});
+
+// Recognizing a long document takes minutes or costs money. A turn there and back is no edit.
+test('finished OCR stays valid when a page with marks is turned and turned back',async()=>{
+ const {h,tool,page,write,turn}=await textPage(),ocr=ocrTool(h),lost={};let seed=7;
+ const random=()=>(seed=(seed*1103515245+12345)%2147483648)/2147483648,pixel=()=>Math.floor(random()*600)/1024;   // positions on a page shown 1024 pixels high
+ for(const [name,shape] of Object.entries(shapes))for(let i=0;i<40;i++){
+  const ny=i%2?pixel():random()*.6,mark={...clone(shape),id:'m',nx:random()*.6,ny,nw:(shape.nw<0?-1:1)*random()*.35,nh:random()*.3};
+  // As drawn, against two edges of the page, and recognized while the page lies on its side.
+  if(i>30)Object.assign(mark,{nw:1-mark.nx,nh:1-mark.ny});
+  page.annots=[mark];page.rotation=0;if(i%4===3)turn(90);ocr.recognize(page);
+  for(const angles of CIRCLES){turn(...angles);if(ocr.stale(page)){lost[name]=(lost[name]||0)+1;break;}}
+ }
+ assert.deepEqual(lost,{},'recognized pages of 40 to recognize again');
+ // A text also remembers where it was at the other angles. That is not part of the page.
+ page.annots=[];page.rotation=0;const a=await write(LINE,40,40,12);
+ for(const change of [()=>{},()=>turn(90),()=>{a.ny=.6;},()=>tool.edit(page,a,[LINE+' 귀하']),()=>turn(-90)]){
+  await change();ocr.recognize(page);for(const angles of CIRCLES){turn(...angles);assert.equal(ocr.stale(page),false,`${change} then ${angles}`);}
+ }
+});
+
+test('any real change of a mark or of the page still asks for recognition again',()=>{
+ const h=createExport(),ocr=ocrTool(h),step=1e-6;      // a thousandth of a pixel on a page shown 1000 pixels wide
+ const page={uid:'p',docId:'d',srcIndex:0,rotation:0,annots:[]},text={shape:'text',text:'메모',nx:.1,ny:.2,nw:.2,nh:.05,pageWidth:300,pageHeight:500,maxWidth:200,color:'#111111'};
+ const changed=(marks,change,message)=>{Object.assign(page,{docId:'d',srcIndex:0,rotation:0,annots:clone(marks)});ocr.recognize(page);assert.equal(ocr.stale(page),false);change(page);assert.equal(ocr.stale(page),true,message);};
+ for(const [name,shape] of Object.entries({...shapes,text})){
+  for(const key of ['nx','ny','nw','nh'])for(const by of [step,-step])changed([shape],p=>{p.annots[0][key]+=by;},`${name}: ${key} ${by}`);
+  changed([shape],p=>p.annots.pop(),name+' removed');changed([],p=>p.annots.push(clone(shape)),name+' added');changed([shape,{...shapes.rect,nx:.3}],p=>p.annots.reverse(),name+' behind another mark');
+  changed([shape],p=>h.rotate([p],90),name+' on a turned page');changed([shape],p=>{h.rotate([p],90);p.annots=clone([shape]);h.rotate([p],-90);},name+' left behind by a turn');
+ }
+ for(const key of ['x','y','w','h'])changed([shapes['text highlight']],p=>{p.annots[0].quads[1][key]+=step;},'line of a highlight: '+key);
+ changed([shapes.image],p=>{p.annots[0].turn=180;},'upside-down picture');changed([shapes.image],p=>{p.annots[0].opacity=.5;},'opacity');
+ changed([shapes.rect],p=>{p.annots[0].fill='#ffffff';},'colour');changed([text],p=>{p.annots[0].text='메도';},'wording');
+ changed([shapes.redaction],p=>{p.srcIndex=1;},'another page');changed([shapes.redaction],p=>{p.docId='e';},'another file');
+ // The mask alone also decides whether recognized words may enter a redacted file.
+ const {maskKey}=h.context.PDFPrivacy,mask=marks=>maskKey({docId:'d',srcIndex:0,rotation:0,annots:marks}),before=mask([shapes.redaction]);
+ for(const key of ['nx','ny','nw','nh'])for(const by of [step,-step])assert.notEqual(mask([{...shapes.redaction,[key]:shapes.redaction[key]+by}]),before,key);
+ assert.notEqual(mask([]),before);assert.notEqual(mask([shapes.redaction,shapes.redaction]),before);
 });

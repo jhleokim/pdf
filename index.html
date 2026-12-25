@@ -13495,7 +13495,11 @@ function observeThumbnail(p){
 (function(root){
   'use strict';
   const isMasked=pages=>pages.some(p=>p.annots?.some(a=>a.shape==='redaction'));
-  const maskKey=p=>JSON.stringify([p.docId,p.srcIndex,p.rotation,(p.annots||[]).filter(a=>a.shape==='redaction').map(a=>[a.nx,a.ny,a.nw,a.nh])]);
+  // Turning a page and turning it back leaves a coordinate about 1e-16 off. Compare on a grid
+  // of 1e-9 of the page, far finer than any edit. With a power of two, no pixel fraction or
+  // short decimal lies halfway between two steps, where such a residue would still show.
+  const gridStep=value=>Math.round(value*2**30);
+  const maskKey=p=>JSON.stringify([p.docId,p.srcIndex,p.rotation,(p.annots||[]).filter(a=>a.shape==='redaction').map(a=>[a.nx,a.ny,a.nw,a.nh].map(gridStep))]);
   const currentOCR=(record,page)=>page.uid!=null&&record.uid===page.uid&&record.privacyKey===maskKey(page)&&record.words?.some(w=>w.text?.trim());
   const layerChecks=new WeakMap();
   const hasLayers=doc=>doc.catalog.has(PDFLib.PDFName.of('OCProperties'));
@@ -13586,7 +13590,7 @@ function observeThumbnail(p){
     return clean;
   }
   const inherit=(target,source)=>{if(safe.has(source))safe.add(target);return target;};
-  root.PDFPrivacy={isMasked,maskKey,nativeRecord,flatten,redact,cached,clearCache,inherit,hasLayers,copyLayeredPages,assertSupportedSource,assertSupportedSources};
+  root.PDFPrivacy={isMasked,gridStep,maskKey,nativeRecord,flatten,redact,cached,clearCache,inherit,hasLayers,copyLayeredPages,assertSupportedSource,assertSupportedSources};
   if(typeof module!=='undefined')module.exports={isMasked,maskKey,nativeRecord,currentOCR};
 })(globalThis);
 </script>
@@ -16888,7 +16892,13 @@ function currentStamp(){
   return {...stampAsset,name:$('stampName').value.trim()||'내 도장',scope:$('stampScope').value,targets:stampAsset.targets.slice(),anchor:$('stampAnchor').value,
     x:proNumberInput('stampX',0,2000),y:proNumberInput('stampY',0,2000),width:proNumberInput('stampWidth',3,300),opacity:proNumberInput('stampOpacity',5,100)/100};
 }
-function ocrKey(p,o){return JSON.stringify([PADDLE_MODEL_CACHE_TAG,p.uid,p.docId,p.srcIndex,p.rotation,p.annots||[],o.deskewAngles?.[p.uid],o.deskewCropByPage?.[p.uid]===true,['optimize','maxDimension','jpegQuality','blackWhite','bwThreshold','contrast','whitePoint','rasterize','deskew','crop','margins','paper'].map(k=>o[k])]);}
+function ocrKey(p,o){return JSON.stringify([PADDLE_MODEL_CACHE_TAG,p.uid,p.docId,p.srcIndex,p.rotation,ocrMarks(p),o.deskewAngles?.[p.uid],o.deskewCropByPage?.[p.uid]===true,['optimize','maxDimension','jpegQuality','blackWhite','bwThreshold','contrast','whitePoint','rasterize','deskew','crop','margins','paper'].map(k=>o[k])]);}
+// The marks as the recognized page shows them. Turning a page and turning it back may leave
+// a rounding residue, `turn: 0` on a photo and the memory of turnText(); none of it is an edit.
+function ocrMarks(p){
+  const grid=(o,keys)=>Object.fromEntries(keys.map(key=>[key,PDFPrivacy.gridStep(o[key])]));
+  return (p.annots||[]).map(({turn,turned,...a})=>[turn||0,{...a,...grid(a,['nx','ny','nw','nh']),...(a.quads?{quads:a.quads.map(q=>grid(q,['x','y','w','h']))}:{})}]);
+}
 function readToolOptions(o,strict=false,sourcePages=pages){
   if(strict&&typeof reviewStampPending==='function'&&reviewStampPending())throw new Error('스탬프 문구·색상을 반영하고 있습니다. 잠시 후 다시 시도하세요.');
   const mark=currentStamp();o.stamps=[...stampMarks,...(mark?[mark]:[])];
