@@ -174,7 +174,7 @@ for(const glyphs of [false,'without resources','with shared resources'])test('pi
  ].map(entries=>c.register(c.obj(entries)))));
  const bytes=await doc.save(),list=await h.open('looks',bytes),saved=await h.save([list[0]]),{all}=await dump(saved);
  for(const mark of ['IN-STAMP','IN-CHECK','IN-MASK',...glyphs?['IN-GLYPH']:[],'IN-FORM','OWN-PICTURE','ITS-LETTERS'])assert.ok(all.includes(mark),mark+' is needed by the page that stays');
- assert.deepEqual((await pixels(saved)).data,(await pixels(bytes)).data,'the remaining page looks different');
+ assert.ok(Buffer.from((await pixels(saved)).data).equals(Buffer.from((await pixels(bytes)).data)),'the remaining page looks different');
  for(const mark of ['OTHER-PAGE','OTHER-MASK','OTHER-SHADING','OTHER-PATTERN','OTHER-GLYPH','OTHER-LETTERS','SAME-NAME'])assert.ok(!all.includes(mark),mark+' belongs to the deleted page');
 
  const other=await dump(await h.save([list[1]]));for(const mark of ['OTHER-PAGE','OTHER-MASK',...glyphs?['OTHER-GLYPH']:[],'OTHER-LETTERS','SAME-NAME'])assert.ok(other.all.includes(mark),mark);for(const mark of ['IN-STAMP','IN-CHECK','IN-MASK','IN-GLYPH','IN-FORM','OWN-PICTURE','ITS-LETTERS'])assert.ok(!other.all.includes(mark),mark);

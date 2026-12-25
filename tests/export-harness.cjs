@@ -68,7 +68,7 @@ function createExport(){
     async write(page,point,text,style={}){show(page);await run('(point,text,style)=>{Object.assign(textStyle,style);selAnno=null;return openTextEditor(point).then(()=>queueTextChange({text}));}')(point,text,style);if(!run('finishTextEdit(true)'))throw Error('The text was not applied');return page.annots.at(-1);},
     // Double-click, type each value in turn, then apply or cancel. null is Ctrl+Z.
     async edit(page,a,values,apply=true){
-     show(page);await run('a=>{selAnno=a.id;return openTextEditor(null,a);}')(a);
+     show(page);await run('a=>{selAnno=a.id;return openTextEditor(null,a);}')(a);if(!run('textEditing'))throw Error('The text did not open');
      for(const text of values)await run('text=>text===null?restoreTextHistory(false,textEditing):queueTextChange({text})')(text);
      if(!run('apply=>finishTextEdit(apply)')(apply))throw Error('The edit was not finished');
     }
