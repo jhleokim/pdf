@@ -78,7 +78,13 @@ function currentStamp(){
   return {...stampAsset,name:$('stampName').value.trim()||'내 도장',scope:$('stampScope').value,targets:stampAsset.targets.slice(),anchor:$('stampAnchor').value,
     x:proNumberInput('stampX',0,2000),y:proNumberInput('stampY',0,2000),width:proNumberInput('stampWidth',3,300),opacity:proNumberInput('stampOpacity',5,100)/100};
 }
-function ocrKey(p,o){return JSON.stringify([PADDLE_MODEL_CACHE_TAG,p.uid,p.docId,p.srcIndex,p.rotation,p.annots||[],o.deskewAngles?.[p.uid],o.deskewCropByPage?.[p.uid]===true,['optimize','maxDimension','jpegQuality','blackWhite','bwThreshold','contrast','whitePoint','rasterize','deskew','crop','margins','paper'].map(k=>o[k])]);}
+function ocrKey(p,o){return JSON.stringify([PADDLE_MODEL_CACHE_TAG,p.uid,p.docId,p.srcIndex,p.rotation,ocrMarks(p),o.deskewAngles?.[p.uid],o.deskewCropByPage?.[p.uid]===true,['optimize','maxDimension','jpegQuality','blackWhite','bwThreshold','contrast','whitePoint','rasterize','deskew','crop','margins','paper'].map(k=>o[k])]);}
+// The marks as the recognized page shows them. Turning a page and turning it back may leave
+// a rounding residue, `turn: 0` on a photo and the memory of turnText(); none of it is an edit.
+function ocrMarks(p){
+  const grid=(o,keys)=>Object.fromEntries(keys.map(key=>[key,PDFPrivacy.gridStep(o[key])]));
+  return (p.annots||[]).map(({turn,turned,...a})=>[turn||0,{...a,...grid(a,['nx','ny','nw','nh']),...(a.quads?{quads:a.quads.map(q=>grid(q,['x','y','w','h']))}:{})}]);
+}
 function readToolOptions(o,strict=false,sourcePages=pages){
   if(strict&&typeof reviewStampPending==='function'&&reviewStampPending())throw new Error('스탬프 문구·색상을 반영하고 있습니다. 잠시 후 다시 시도하세요.');
   const mark=currentStamp();o.stamps=[...stampMarks,...(mark?[mark]:[])];

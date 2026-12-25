@@ -21,7 +21,7 @@ class EditHistoryStack{
 }
 const editHistory=new EditHistoryStack(),historyAnnotationCache=new WeakMap(),historyDocuments=new Set();
 let historyApplying=false,historyQueue=Promise.resolve(),historyDraft=null,historyTextFormat=null;
-const textHistoryFields=['text','font','fontSize','lineGap','color','bold','boldRanges','italic','strike','nx','ny'];
+const textHistoryFields=['text','font','fontSize','lineGap','color','bold','boldRanges','italic','strike','nx','ny','turned'];
 function captureEditHistory(){
   if(historyApplying)return null;
   const rows=pages.map(page=>{
@@ -114,7 +114,7 @@ async function restoreTextHistory(redo,session){
   // Invalidate any old layout before publishing the restored input. New typing
   // can still supersede this request through the normal revision check.
   textChangeRevision++;pendingTextChanges.delete(session.a);textEditPending=false;textUpdate=Promise.resolve();
-  Object.assign(session.a,{nx:state.values.nx,ny:state.values.ny,bold:state.values.bold,italic:state.values.italic,strike:state.values.strike,color:state.values.color});
+  Object.assign(session.a,{nx:state.values.nx,ny:state.values.ny,turned:state.values.turned,bold:state.values.bold,italic:state.values.italic,strike:state.values.strike,color:state.values.color});
   $('textInput').value=state.values.text;
   const update=queueTextChange(state.values,{history:false}),revision=textChangeRevision;
   syncHistoryControls();await update;

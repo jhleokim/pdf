@@ -2,7 +2,11 @@
 (function(root){
   'use strict';
   const isMasked=pages=>pages.some(p=>p.annots?.some(a=>a.shape==='redaction'));
-  const maskKey=p=>JSON.stringify([p.docId,p.srcIndex,p.rotation,(p.annots||[]).filter(a=>a.shape==='redaction').map(a=>[a.nx,a.ny,a.nw,a.nh])]);
+  // Turning a page and turning it back leaves a coordinate about 1e-16 off. Compare on a grid
+  // of 1e-9 of the page, far finer than any edit. With a power of two, no pixel fraction or
+  // short decimal lies halfway between two steps, where such a residue would still show.
+  const gridStep=value=>Math.round(value*2**30);
+  const maskKey=p=>JSON.stringify([p.docId,p.srcIndex,p.rotation,(p.annots||[]).filter(a=>a.shape==='redaction').map(a=>[a.nx,a.ny,a.nw,a.nh].map(gridStep))]);
   const currentOCR=(record,page)=>page.uid!=null&&record.uid===page.uid&&record.privacyKey===maskKey(page)&&record.words?.some(w=>w.text?.trim());
   const layerChecks=new WeakMap();
   const hasLayers=doc=>doc.catalog.has(PDFLib.PDFName.of('OCProperties'));
@@ -20,9 +24,25 @@
       const node=copier.copy(originals[index].node);
       pages.push(PDFLib.PDFPage.of(node,target.context.register(node),target));
     }
-    const key=PDFLib.PDFName.of('OCProperties');
-    target.catalog.set(key,copier.copy(source.catalog.get(key)));
+    copyLayerSettings(copier,source,target);
     signal?.throwIfAborted();return pages;
+  }
+  // A layer that no copied page refers to belongs to the pages left out. Its name may tell
+  // what they showed, so it is not copied. The layers in use keep their state and order.
+  function copyLayerSettings(copier,source,target){
+    const {PDFArray,PDFDict,PDFName,PDFNull,PDFRef,PDFString,PDFHexString}=PDFLib,key=PDFName.of('OCProperties'),type=PDFName.of('Type'),isLayer=item=>item instanceof PDFDict&&String(item.get(type))==='/OCG';
+    for(const [ref,item] of source.context.enumerateIndirectObjects())if(isLayer(item)&&!copier.traversedObjects.has(ref))copier.traversedObjects.set(ref,PDFNull);
+    const settings=copier.copy(source.catalog.get(key)),checked=new Map(),dropped=[];
+    const clean=value=>{                       // true: a group without layers, at most its label
+      const item=target.context.lookup(value);if(checked.has(item))return checked.get(item);checked.set(item,false);
+      if(item instanceof PDFDict&&!isLayer(item))item.values().forEach(clean);
+      if(!(item instanceof PDFArray))return false;
+      for(let i=item.size()-1;i>=0;i--){const entry=item.get(i);if(entry===PDFNull||clean(entry)){item.remove(i);if(entry instanceof PDFRef)dropped.push(entry);}}
+      const empty=item.asArray().every(entry=>entry instanceof PDFString||entry instanceof PDFHexString);
+      checked.set(item,empty);return empty;
+    };
+    // A dropped group that is an object of its own would stay in the file with its label.
+    clean(settings);dropped.forEach(ref=>target.context.delete(ref));target.catalog.set(key,settings);
   }
   async function assertSupportedSource(source,signal,parsed){
     signal?.throwIfAborted();if(!source)throw Error('처리할 원본 문서를 확인하지 못했습니다.');
@@ -93,6 +113,6 @@
     return clean;
   }
   const inherit=(target,source)=>{if(safe.has(source))safe.add(target);return target;};
-  root.PDFPrivacy={isMasked,maskKey,nativeRecord,flatten,redact,cached,clearCache,inherit,hasLayers,copyLayeredPages,assertSupportedSource,assertSupportedSources};
+  root.PDFPrivacy={isMasked,gridStep,maskKey,nativeRecord,flatten,redact,cached,clearCache,inherit,hasLayers,copyLayeredPages,assertSupportedSource,assertSupportedSources};
   if(typeof module!=='undefined')module.exports={isMasked,maskKey,nativeRecord,currentOCR};
 })(globalThis);

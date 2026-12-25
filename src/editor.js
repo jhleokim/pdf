@@ -33,7 +33,7 @@ const DOC_OPTS = {
 const { PDFDocument, degrees, rgb,
   pushGraphicsState, popGraphicsState, setGraphicsState,
   moveTo, appendBezierCurve, closePath, fillAndStroke, stroke: opStroke,
-  setLineWidth, setStrokingColor, setFillingColor, setDashPattern } = PDFLib;
+  setLineWidth, setStrokingColor, setFillingColor, setDashPattern, concatTransformationMatrix } = PDFLib;
 
 /* ── 상태 ── */
 const SWATCH = ['#00806a','#3B6FB6','#B5651D','#7B4EA8','#0E8A9E','#A8322F','#5D7A34','#8A6D1F'];
@@ -100,11 +100,60 @@ async function toPngBytes(file){
   }finally{ URL.revokeObjectURL(url); }
 }
 
+// 휴대폰은 세로 사진을 누운 채로 저장하고 방향만 EXIF에 적는다. PDF에는 그런 정보가
+// 없으므로 화소는 그대로 두고 방향을 읽어 그릴 때 돌린다. 촬영 위치는 EXIF 말고도 XMP·
+// IPTC 등에 적히므로 색을 정하는 정보만 남기고 모두 빼며, 뒤에 붙은 다른 사진도 자른다.
+const JPEG_COLOR_NOTES = { 0xe0:'JFIF', 0xe2:'ICC_PROFILE', 0xee:'Adobe' };
+function readJpeg(raw){
+  const parts = []; let orientation = 0, from = 0, at = 2;
+  const cut = (start,end) => { parts.push(raw.subarray(from,start)); from = end; };
+  if(raw[0] === 0xff && raw[1] === 0xd8) while(raw[at] === 0xff && at+2 <= raw.length){
+    const marker = raw[at+1], end = at+2+raw[at+2]*256+raw[at+3], starts = name => Array.from(name).every((c,i) => raw[at+4+i] === c.charCodeAt(0));
+    if(marker === 0xff){ at++; continue; }
+    if(marker === 0xd9){ if(at+2 < raw.length) cut(at+2,raw.length); break; }    // end of the picture
+    if(marker < 0xc0 || !(end >= at+4 && end <= raw.length)) break;              // damaged
+    if(marker >= 0xe0 && marker <= 0xef || marker === 0xfe){
+      if(marker === 0xe1 && starts('Exif')) orientation ||= exifOrientation(raw.subarray(at+10,end));
+      if(!JPEG_COLOR_NOTES[marker] || !starts(JPEG_COLOR_NOTES[marker])) cut(at,end);
+    }
+    at = end;
+    // Picture data runs up to the next marker that is neither padding (0) nor a restart.
+    if(marker === 0xda) while((at = raw.indexOf(0xff,at)) >= 0 && (raw[at+1] === 0 || raw[at+1] >= 0xd0 && raw[at+1] <= 0xd7)) at += 2;
+  }
+  if(!parts.length) return { bytes: raw, orientation: 1 };
+  parts.push(raw.subarray(from));
+  const bytes = new Uint8Array(parts.reduce((n,part) => n+part.length, 0)); let offset = 0;
+  for(const part of parts){ bytes.set(part,offset); offset += part.length; }
+  return { bytes, orientation: orientation || 1 };
+}
+function exifOrientation(tiff){
+  try{
+    const view = new DataView(tiff.buffer,tiff.byteOffset,tiff.byteLength), little = view.getUint16(0) === 0x4949;
+    const start = view.getUint32(4,little), count = view.getUint16(start,little);
+    for(let i=0;i<count;i++){
+      const entry = start+2+i*12; if(view.getUint16(entry,little) !== 0x0112) continue;
+      const value = view.getUint16(entry+8,little); return value >= 1 && value <= 8 ? value : 1;
+    }
+  }catch(_){}                                                    // 잘린 EXIF: 저장된 방향 그대로 쓴다
+  return 1;
+}
+// EXIF 방향별로, 저장된 사진(가로·세로 1, 아래쪽이 0)이 바로 선 사진의 어디에 놓이는지
+const PHOTO_TURNS = { 2:[-1,0,0,1,1,0], 3:[-1,0,0,-1,1,1], 4:[1,0,0,-1,0,1], 5:[0,-1,-1,0,1,1], 6:[0,-1,1,0,0,1], 7:[0,1,1,0,0,0], 8:[0,1,-1,0,1,0] };
+function drawPhoto(page, img, orientation, { x, y, width, height, rotate = degrees(0), opacity }){
+  const turn = PHOTO_TURNS[orientation];
+  if(!turn) return page.drawImage(img, { x, y, width, height, rotate, opacity });
+  const angle = rotate.angle*Math.PI/180, cos = Math.cos(angle), sin = Math.sin(angle);
+  page.pushOperators(pushGraphicsState(),
+    concatTransformationMatrix(width*cos, width*sin, -height*sin, height*cos, x, y), concatTransformationMatrix(...turn));
+  page.drawImage(img, { x: 0, y: 0, width: 1, height: 1, opacity });
+  page.pushOperators(popGraphicsState());
+}
+
 async function embedAnyImage(doc, file){
   const type = (file.type || '').toLowerCase();
   const raw = new Uint8Array(await file.arrayBuffer());
   if(/jpe?g/.test(type) || /\.jpe?g$/i.test(file.name)){
-    try{ return { img: await doc.embedJpg(raw), bytes: raw, mime: 'image/jpeg' }; }catch(_){}
+    try{ const { bytes, orientation } = readJpeg(raw); return { img: await doc.embedJpg(bytes), bytes, orientation, mime: 'image/jpeg' }; }catch(_){}
   }
   if(/png/.test(type) || /\.png$/i.test(file.name)){
     try{ return { img: await doc.embedPng(raw), bytes: raw, mime: 'image/png' }; }catch(_){}
@@ -116,13 +165,14 @@ async function embedAnyImage(doc, file){
 // 사진 한 장 → A4 판형에 꽉 맞춘 1페이지 PDF
 async function imageToPdfBytes(file){
   const doc = await PDFDocument.create();
-  const { img } = await embedAnyImage(doc, file);
-  const land = img.width > img.height;
+  const { img, orientation } = await embedAnyImage(doc, file);
+  const [iw, ih] = orientation > 4 ? [img.height, img.width] : [img.width, img.height];
+  const land = iw > ih;
   const boxW = land ? 841.89 : 595.28, boxH = land ? 595.28 : 841.89;
-  const s = Math.min(boxW / img.width, boxH / img.height);
-  const w = Math.round(img.width * s), h = Math.round(img.height * s);
+  const s = Math.min(boxW / iw, boxH / ih);
+  const w = Math.round(iw * s), h = Math.round(ih * s);
   const page = doc.addPage([w, h]);
-  page.drawImage(img, { x: 0, y: 0, width: w, height: h });
+  drawPhoto(page, img, orientation, { x: 0, y: 0, width: w, height: h });
   return doc.save({ useObjectStreams: true });
 }
 
@@ -151,8 +201,18 @@ async function loadFiles(fileList){
         const image=!isPdf(file)&&isImage(file);
         busy(true,`${file.name} — ${image?'사진을 페이지로 변환 중…':'여는 중…'}`);await idle();
         const raw=image?await imageToPdfBytes(file):new Uint8Array(await file.arrayBuffer());signal.throwIfAborted();
-        const libBytes=raw.slice(0);
+        let libBytes=raw.slice(0);
         loading=pdfjsLib.getDocument({data:raw,...DOC_OPTS});signal.addEventListener('abort',abort,{once:true});pdf=await loading.promise;
+        // An owner password restricts editing but does not ask to open. pdf.js shows such a
+        // file, while pdf-lib refuses to load it for saving: keep an unencrypted copy.
+        const restricted=!image&&!!(await pdf.getMetadata().catch(()=>null))?.info?.EncryptFilterName;
+        if(restricted){
+          signal.throwIfAborted();busy(true,`${file.name} — 편집 제한을 확인하는 중…`);
+          try{
+            const plain=await PDFPrivacyNative.unlock(libBytes,{signal});if(plain.pages!==pdf.numPages)throw Error('page count changed');
+            libBytes=plain.bytes;
+          }catch(e){signal.throwIfAborted();throw Object.assign(Error(e.message),{code:'RESTRICTED'});}
+        }
         const entries=[];
         for(let i=1;i<=pdf.numPages;i++){
           signal.throwIfAborted();const sourcePage=await pdf.getPage(i),size=sourcePage.getViewport({scale:1});
@@ -164,12 +224,13 @@ async function loadFiles(fileList){
         // Commit a complete readable file; cancellation or a corrupt later
         // page must not leave a silently truncated document in the workspace.
         const docId='d'+(++docSeq);
-        docs.set(docId,{name:file.name,libBytes,pdfjsDoc:pdf,kind:image?'image':'pdf',color:SWATCH[(docSeq-1)%SWATCH.length],count:pdf.numPages});
+        docs.set(docId,{name:file.name,libBytes,pdfjsDoc:pdf,kind:image?'image':'pdf',color:SWATCH[(docSeq-1)%SWATCH.length],count:pdf.numPages,restricted});
         for(const p of entries){p.docId=docId;pages.push(p);}origCount+=entries.length;committed=true;
+        if(restricted)toast(`${file.name} — 편집 제한이 걸린 문서입니다. 편집할 수 있지만 저장한 파일에는 제한이 남지 않습니다`);
       }catch(e){
         if(signal.aborted)break;
         console.error(e);const m=e?.message||'';
-        const msg=/password/i.test(m)?'암호가 설정된 파일입니다':/디코딩/.test(m)?'이미지를 읽을 수 없습니다':'손상되었거나 읽을 수 없는 파일입니다';
+        const msg=e?.code==='RESTRICTED'?'편집 제한이 걸린 문서를 저장할 수 있게 준비하지 못했습니다. 연결을 확인하고 다시 열어 주세요':/password/i.test(m)?'암호가 설정된 파일입니다':/디코딩/.test(m)?'이미지를 읽을 수 없습니다':'손상되었거나 읽을 수 없는 파일입니다';
         toast(`${file.name} — ${msg}`,true);
       }finally{
         signal.removeEventListener('abort',abort);if(!committed)await loading?.destroy().catch(()=>{});
@@ -370,7 +431,7 @@ function select(idx, e){
 /* ════════════════════════════════════════════════════════════
    미리보기
    ════════════════════════════════════════════════════════════ */
-let pvToken = 0, pvZoom = 1, pvFitScale = 1, pvScale = 1, pvPointWidth=595, pvRenderTask=null;
+let pvToken = 0, pvZoom = 1, pvFitScale = 1, pvScale = 1, pvPointWidth=595, pvPointHeight=842, pvRenderTask=null;
 const PV_ZOOM_MIN = 0.4, PV_ZOOM_MAX = 8;
 const previewVisible = () => !$('previewPanel').hidden &&
   !(mainEl.classList.contains('preview-off')) &&
@@ -431,7 +492,7 @@ async function showPreview(p){
   $('pvZoomVal').textContent = Math.round(pvZoom * 100) + '%';
   $('annoBar').hidden = false;
   pvScale = cssScale;                         // pt → CSS px
-  pvPointWidth=probe.width*(page.userUnit||1);
+  pvPointWidth=probe.width*(page.userUnit||1);pvPointHeight=probe.height*(page.userUnit||1);
   layoutOverlay(c.width, c.height);
   renderAnnots();
   if(typeof syncLineEditMode==='function')syncLineEditMode();
@@ -505,7 +566,7 @@ const cloudRadius = (w, h) => Math.max(5, Math.min(16, Math.min(w, h)/8));
 function fixAspect(a, w, h){
   const st = stamps.get(a.stamp); if(!st) return;
   const px = Math.abs(a.nw) * w;
-  a.nh = (px / st.ratio) / h;
+  a.nh = (a.turn%180 ? px * st.ratio : px / st.ratio) / h;
 }
 
 function annoToSVG(a, w, h, rotation=0){
@@ -518,10 +579,13 @@ function annoToSVG(a, w, h, rotation=0){
   if(a.shape === 'image'){
     const st = stamps.get(a.stamp);
     el = document.createElementNS(SVGNS,'image');
+    // A photo pasted before the page was turned lies on its side with the page.
+    const cx = x+bw/2, cy = y+bh/2, side = a.turn%180, iw = Math.abs(side?bh:bw), ih = Math.abs(side?bw:bh);
     el.setAttributeNS('http://www.w3.org/1999/xlink','href', st ? st.url : '');
     el.setAttribute('href', st ? st.url : '');
-    el.setAttribute('x', Math.min(x, x+bw)); el.setAttribute('y', Math.min(y, y+bh));
-    el.setAttribute('width', Math.abs(bw)); el.setAttribute('height', Math.abs(bh));
+    el.setAttribute('x', cx-iw/2); el.setAttribute('y', cy-ih/2);
+    el.setAttribute('width', iw); el.setAttribute('height', ih);
+    if(a.turn) el.setAttribute('transform', `rotate(${a.turn} ${cx} ${cy})`);
     el.setAttribute('preserveAspectRatio','none');
     el.setAttribute('opacity', a.opacity);
     el.setAttribute('class','anno'); el.dataset.uid = a.id;
@@ -643,7 +707,7 @@ $('pvOverlay').addEventListener('pointerdown', e => {
       stroke: annoStyle.stroke, fill: annoStyle.fill, lineWidth: annoStyle.lineWidth,
       dash: annoStyle.dash, opacity: annoStyle.opacity };
     if(a.shape==='highlight'){a.stroke='none';a.lineWidth=0;a.fill||='#ffe082';}
-    if(a.shape==='arrow'){a.fill=null;a.opacity=1;a.pageWidth=pvPointWidth;}
+    if(a.shape==='arrow'){a.fill=null;a.opacity=1;a.pageWidth=pvPointWidth;a.pageHeight=pvPointHeight;}
     curAnnots().push(a); selAnno = a.id;
     drag = { mode:'create', a, sx: pt.x, sy: pt.y };
   }
@@ -718,13 +782,14 @@ $('stampInput').onchange = async e => {
   if(!file) return;
   busy(true, '사진을 준비하는 중…');
   try{
-    let bytes, mime;
+    let bytes, mime, shown, orientation;
     const t = (file.type || '').toLowerCase();
-    if(/jpe?g/.test(t)){ bytes = new Uint8Array(await file.arrayBuffer()); mime = 'image/jpeg'; }
+    if(/jpe?g/.test(t)){ shown = new Uint8Array(await file.arrayBuffer()); ({ bytes, orientation } = readJpeg(shown)); mime = 'image/jpeg'; }
     else if(/png/.test(t)){ bytes = new Uint8Array(await file.arrayBuffer()); mime = 'image/png'; }
     else { bytes = await toPngBytes(file); mime = 'image/png'; }
 
-    const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+    // 화면에는 원본을 보여 준다. 브라우저가 EXIF 방향대로 돌린다.
+    const url = URL.createObjectURL(new Blob([shown || bytes], { type: mime }));
     const dim = await new Promise((res, rej) => {
       const i = new Image();
       i.onload = () => res({ w: i.naturalWidth, h: i.naturalHeight });
@@ -732,7 +797,7 @@ $('stampInput').onchange = async e => {
       i.src = url;
     });
     const key = 's' + (++stampSeq);
-    stamps.set(key, { bytes, mime, url, name: file.name, ratio: dim.w / Math.max(1, dim.h) });
+    stamps.set(key, { bytes, mime, orientation, url, name: file.name, ratio: dim.w / Math.max(1, dim.h) });
     pendingStamp = key;
     setTool('image');
     toast('페이지 위를 드래그하면 사진이 놓입니다');
@@ -802,11 +867,15 @@ function remove(list){
 }
 function rotate(list, deg){
   if(document.body.classList.contains('is-busy'))return;
-  if(!list.length) return;
+  if(!list.length || !Number.isInteger(deg/90)) return;
   if(typeof deferHistoryEdit==='function'&&deferHistoryEdit(()=>rotate(list,deg)))return;
   if(typeof finishTextEdit==='function'&&!finishTextEdit(true))return;
   const history=typeof captureEditHistory==='function'?captureEditHistory():null;
-  list.forEach(p => p.rotation = ((p.rotation + deg) % 360 + 360) % 360);
+  const turn = (deg % 360 + 360) % 360;
+  list.forEach(p => {
+    for(const a of p.annots||[]) turnMarkup(a, turn);
+    p.rotation = (p.rotation + turn) % 360;
+  });
   const keep = new Set(list.map(p => p.uid));
   render();
   pages.forEach(p => { if(keep.has(p.uid)) p.el.classList.add('selected'); });
@@ -814,6 +883,61 @@ function rotate(list, deg){
   if(shown && keep.has(shown.uid)) showPreview(shown);
   syncCounts();
   if(typeof commitEditHistory==='function')commitEditHistory(history,'페이지 회전');
+}
+// Markup is stored in normalized display coordinates, so it has to turn with the
+// page. A mask left behind would keep the original text in the saved file.
+const turnBox = (turn,x,y,w,h) => turn === 90 ? [1-y-h,x,h,w] : turn === 180 ? [1-x-w,1-y-h,w,h] : [y,1-x-w,h,w];
+function turnMarkup(a, turn){
+  if(!turn || a.lineEdit) return;            // corrected lines use the source orientation
+  const box = (x,y,w,h) => turnBox(turn,x,y,w,h);
+  if(a.shape === 'text') return turnText(a, turn);
+  if(a.shape === 'arrow'){
+    const [x,y] = box(a.nx,a.ny,0,0), [ex,ey] = box(a.nx+a.nw,a.ny+a.nh,0,0);
+    Object.assign(a, { nx:x, ny:y, nw:ex-x, nh:ey-y });
+    if(turn !== 180 && a.pageHeight) [a.pageWidth,a.pageHeight] = [a.pageHeight,a.pageWidth];
+    return;
+  }
+  [a.nx,a.ny,a.nw,a.nh] = box(a.nx,a.ny,a.nw,a.nh);
+  if(a.quads) a.quads = a.quads.map(q => { const [x,y,w,h] = box(q.x,q.y,q.w,q.h); return { x, y, w, h }; });
+  if(a.shape === 'image') a.turn = ((a.turn||0) + turn) % 360;
+}
+// Typed text stays upright, editable and in proportion; its centre follows the content.
+// Near an edge it has to give way to stay on the paper, so every angle is worked out from
+// where the user put the text, never from the previous angle. `turned` keeps what that
+// takes, and turning back restores the text exactly:
+//   angle: degrees since the text was first turned; home: the angle the user placed it at
+//   size, maxWidth: full size in points and wrap width, before a page was too narrow
+//   boxes: its place at home and at the angles where it was edited
+//   shown: its place after the last turn; anything else now is a change by the user
+function turnText(a, turn){
+  if(!(a.pageWidth > 0 && a.pageHeight > 0)) return;
+  const paper = [a.pageWidth,a.pageHeight], now = [a.nx,a.ny,a.nw,a.nh];
+  const { angle, maxWidth, shown } = a.turned || { angle:0, maxWidth:a.maxWidth, shown:now };
+  let { home, size, boxes } = a.turned || { home:0, boxes:{} };
+  const paperAt = at => (at-angle)%180 ? [paper[1],paper[0]] : paper;
+  const boxAt = (at,place) => {              // at full size if the page allows it
+    const [W,H] = paperAt(at), fit = Math.min(1, W/size[0], H/size[1]), w = size[0]*fit/W, h = size[1]*fit/H, [x,y] = place(w,h);
+    return [clamp(x,0,1-w), clamp(y,0,1-h), w, h];
+  };
+  const follow = at => {
+    const [x,y,w,h] = boxes[home], [cx,cy] = turnBox((at-home+360)%360, x+w/2, y+h/2, 0, 0);
+    return boxAt(at, (w,h) => [cx-w/2, cy-h/2]);
+  };
+  const resized = now[2] !== shown[2] || now[3] !== shown[3];
+  if(!size || resized) size = [a.nw*paper[0], a.nh*paper[1]];
+  if(now[0] !== shown[0] || now[1] !== shown[1]){ home = angle; boxes = {}; }
+  // An edit keeps the top left corner at every angle, as relayoutText() does on this one.
+  else boxes = Object.fromEntries(Object.entries(boxes).map(([at,box]) => [at, resized ? boxAt(at, () => box) : box]));
+  delete boxes[angle];
+  if(angle === home || follow(angle).some((v,i) => v !== now[i])) boxes[angle] = now;
+
+  const next = (angle+turn)%360, to = boxes[next] || follow(next);
+  [a.pageWidth,a.pageHeight] = turn === 180 ? paper : [paper[1],paper[0]];
+  [a.nx,a.ny,a.nw,a.nh] = to;
+  if(maxWidth) a.maxWidth = next%180 ? Math.min(maxWidth, a.pageWidth-16) : maxWidth;   // wrap inside the turned page when edited again
+  a.turned = { angle:next, home, size, maxWidth, boxes, shown:to };
+  const whole = a.maxWidth === maxWidth && a.nw*a.pageWidth === size[0] && a.nh*a.pageHeight === size[1];
+  if(next === home && whole && Object.keys(boxes).length === 1) delete a.turned;   // nothing left to remember
 }
 
 /* ── 순서 변경 공통 커밋 ── */
@@ -1173,11 +1297,12 @@ async function bakeAnnots(outDoc, pg, p, imgCache, signal){
       const st = stamps.get(a.stamp); if(!st) continue;
       const emb = await embedStamp(outDoc, st, imgCache);
       // 페이지 /Rotate가 나중에 적용되므로, 그 반대로 미리 돌려 화면과 같은 방향으로 보이게 한다
+      const A = (R - (a.turn||0) + 360) % 360;
       let x = X, y = Y, w = W, h = H;
-      if(R === 90){ w = H; h = W; x = X + W; y = Y; }
-      else if(R === 180){ x = X + W; y = Y + H; }
-      else if(R === 270){ w = H; h = W; x = X; y = Y + H; }
-      pg.drawImage(emb, { x, y, width:w, height:h, rotate: degrees(R),
+      if(A === 90){ w = H; h = W; x = X + W; y = Y; }
+      else if(A === 180){ x = X + W; y = Y + H; }
+      else if(A === 270){ w = H; h = W; x = X; y = Y + H; }
+      drawPhoto(pg, emb, st.orientation, { x, y, width:w, height:h, rotate: degrees(A),
         opacity: a.opacity < 1 ? a.opacity : undefined });
       continue;
     }
@@ -1229,6 +1354,7 @@ async function buildEditedDocument(list = pages, {signal,onProgress} = {}){
       signal?.throwIfAborted();
       const source=docs.get(docId),src=await PDFDocument.load(source.libBytes);
       const unique=[...new Set(indices)];
+      detachOtherPages(src,unique);
       if(need.size===1&&unique.length===indices.length&&!PDFPrivacy.isMasked(list)&&PDFPrivacy.hasLayers(src)){
         copied.set(docId,await PDFPrivacy.copyLayeredPages(out,src,indices,signal));
         await idle();continue;
@@ -1262,6 +1388,7 @@ async function buildEditedDocument(list = pages, {signal,onProgress} = {}){
     if(!complete) out.addPage(pg);
     if(onProgress && !lineEdits){onProgress(n+1,list.length);await idle();}
   }
+  if(!complete) linkCopiedPages(out,list);
   if(lineEdits){
     // Remove the original glyphs of corrected lines first (MuPDF, text only),
     // then write the corrections and other markup so they are never erased.
@@ -1275,6 +1402,216 @@ async function buildEditedDocument(list = pages, {signal,onProgress} = {}){
   }
   signal?.throwIfAborted();
   return PDFPrivacy.redact(out,list,{signal,onProgress,sources:docs});
+}
+
+/* ── 저장하지 않는 페이지 떼어 내기 ──
+   pdf-lib copies everything a page can reach. A link, article, form field or shared
+   resource leads to other pages, so a deleted page would travel along inside the file:
+   invisible, but extractable. These paths are cut on the freshly parsed source. Links
+   between pages that stay carry a marker until the copies have their own references. */
+const KEPT_PAGE = 'PDFStudioPage', keptIndex = mark => mark instanceof PDFLib.PDFName && mark.decodeText().startsWith(KEPT_PAGE) ? Number(mark.decodeText().slice(KEPT_PAGE.length)) : -1;
+// Rewrites every destination a page holds: link /Dest and GoTo actions, also chained
+// ones. `destination` returns the new array, or null when its page is not in the file.
+function mapPageLinks(context, node, destination){
+  const { PDFArray, PDFDict, PDFName } = PDFLib, N = PDFName.of, checked = new Map();
+  const action = value => {                  // false: this action has nowhere to go
+    const a = context.lookup(value);
+    if(a instanceof PDFArray){
+      for(let i=a.size()-1;i>=0;i--) if(!action(a.get(i))) a.remove(i);
+      return a.size() > 0;
+    }
+    if(!(a instanceof PDFDict)) return false;
+    if(checked.has(a)) return checked.get(a);
+    checked.set(a,true);
+    const kind = String(a.get(N('S'))), to = kind === '/GoTo' ? destination(a.get(N('D'))) : null;
+    if(to){ a.set(N('D'),to); a.delete(N('SD')); }
+    if(a.has(N('Next')) && !action(a.get(N('Next')))) a.delete(N('Next'));
+    // Article threads of the same file are not copied either.
+    const works = kind === '/GoTo' ? !!to : kind !== '/Thread' || a.has(N('F'));
+    checked.set(a,works); return works;
+  };
+  const triggers = owner => {
+    const events = context.lookup(owner.get(N('AA')));
+    if(events instanceof PDFDict) for(const [key,value] of events.entries()) if(!action(value)) events.delete(key);
+  };
+  triggers(node);
+  const annots = context.lookup(node.get(N('Annots')));
+  if(!(annots instanceof PDFArray)) return;
+  for(let i=annots.size()-1;i>=0;i--){
+    const annot = context.lookup(annots.get(i)); if(!(annot instanceof PDFDict)) continue;
+    let cut = false;
+    if(annot.has(N('Dest'))){
+      const to = destination(annot.get(N('Dest')));
+      if(to) annot.set(N('Dest'),to); else { annot.delete(N('Dest')); cut = true; }
+    }
+    if(annot.has(N('A')) && !action(annot.get(N('A')))){ annot.delete(N('A')); cut = true; }
+    triggers(annot);
+    if(cut && String(annot.get(N('Subtype'))) === '/Link' && !annot.has(N('Dest')) && !annot.has(N('A'))) annots.remove(i);
+  }
+}
+function detachOtherPages(src, indices){
+  const { PDFArray, PDFCatalog, PDFDict, PDFHexString, PDFName, PDFNumber, PDFPageLeaf, PDFPageTree, PDFStream, PDFString } = PDFLib;
+  const N = PDFName.of, context = src.context, find = value => context.lookup(value);
+  const sheets = src.getPages().map(page => page.node), kept = new Set(indices.map(i => sheets[i]));
+  // Named destinations live in the catalog, which is not copied. Resolve them now.
+  const bytesOf = name => String(name.asBytes());
+  let names = null;
+  const named = name => {
+    if(!names){
+      names = new Map();
+      const old = find(src.catalog.get(N('Dests'))), root = find(src.catalog.get(N('Names')));
+      if(old instanceof PDFDict) for(const [key,value] of old.entries()) names.set(bytesOf(key),value);
+      const branches = [root instanceof PDFDict ? root.get(N('Dests')) : undefined], seen = new Set();
+      while(branches.length){
+        const branch = find(branches.pop()); if(!(branch instanceof PDFDict) || seen.has(branch)) continue;
+        seen.add(branch);
+        const pairs = find(branch.get(N('Names'))), kids = find(branch.get(N('Kids')));
+        if(pairs instanceof PDFArray) for(let i=0;i+1<pairs.size();i+=2){ const key = find(pairs.get(i)); if(key?.asBytes) names.set(bytesOf(key),pairs.get(i+1)); }
+        if(kids instanceof PDFArray) branches.push(...kids.asArray());
+      }
+    }
+    return find(names.get(bytesOf(name)));
+  };
+  const destination = value => {
+    let to = find(value);
+    if(to instanceof PDFName || to instanceof PDFString || to instanceof PDFHexString) to = named(to);
+    if(to instanceof PDFDict) to = find(to.get(N('D')));
+    if(!(to instanceof PDFArray) || !to.size()) return null;
+    const page = to.get(0);
+    // A marker is already there when several links share one action.
+    const index = page instanceof PDFName ? keptIndex(page) : page instanceof PDFNumber ? page.asNumber() : sheets.indexOf(find(page));
+    if(!kept.has(sheets[index])) return null;
+    // A file may list one page twice. Name a place that is saved.
+    const saved = indices.includes(index) ? index : indices.find(i => sheets[i] === sheets[index]);
+    return context.obj([N(KEPT_PAGE+saved), ...to.asArray().slice(1)]);
+  };
+  for(const node of kept) mapPageLinks(context,node,destination);
+
+  // Notes and form fields: a field may have widgets on several pages.
+  const annotations = node => { const list = find(node.get(N('Annots'))); return list instanceof PDFArray ? list.asArray().map(find) : []; };
+  const appearances = node => annotations(node).flatMap(item => {      // /AP: one stream or one per state
+    const looks = item instanceof PDFDict ? find(item.get(N('AP'))) : null, values = dict => dict instanceof PDFDict ? dict.values().map(find) : [];
+    return values(looks).flatMap(look => look instanceof PDFStream ? [look] : values(look));
+  });
+  const family = (nodes,skip) => {
+    const all = new Set();
+    for(const node of nodes) for(let item of annotations(node)) for(;item instanceof PDFDict && !all.has(item) && !skip?.has(item);item=find(item.get(N('Parent')))) all.add(item);
+    return all;
+  };
+  const gone = sheets.filter(node => !kept.has(node)), ours = family(kept), theirs = family(gone,ours);
+  // Some producers (jsPDF, FPDF) list the images and fonts of every page in one shared dictionary.
+  const shared = ['XObject','Pattern','Properties','ExtGState','Shading','Font'], elsewhere = new Set();
+  for(const node of gone) for(const kind of shared){
+    const group = find(find(node.getInheritableAttribute(N('Resources')))?.get?.(N(kind)));
+    if(group instanceof PDFDict) for(const value of group.values()) elsewhere.add(value);
+  }
+  const text = bytes => { let s = ''; for(let i=0;i<bytes.length;i+=8192) s += String.fromCharCode(...bytes.subarray(i,i+8192)); return s; };
+  const entries = (resources,kind) => { const group = find(resources.get(N(kind))); return group instanceof PDFDict ? group.entries() : []; };
+  const tables = new Map(), mentions = new Map(), trimmed = new Set();
+  const lookUp = (resources,kind,name) => {  // the entry a content name stands for
+    if(!tables.has(resources)) tables.set(resources,{});
+    return (tables.get(resources)[kind] ||= new Map(entries(resources,kind).map(([key,value]) => [text(key.asBytes()),value]))).get(name);
+  };
+  const namesIn = stream => {
+    if(!mentions.has(stream)){
+      if(String(find(stream.dict.get(N('DecodeParms')))).includes('/Predictor')) throw Error('Cannot decode this content');
+      const found = text(PDFLib.decodePDFRawStream(stream).decode()).matchAll(/\/([^\x00\t\n\f\r ()<>\[\]{}\/%]+)/g);
+      mentions.set(stream,new Set(Array.from(found,([,name]) => name.replace(/#([0-9a-f]{2})/gi,(_,hex) => String.fromCharCode(parseInt(hex,16))))));
+    }
+    return mentions.get(stream);
+  };
+  // What drawing an entry runs in turn: a form, a pattern, a soft mask or Type 3 glyphs.
+  const contentOf = (value,scope) => {
+    const item = find(value);
+    if(item instanceof PDFStream) return String(find(item.dict.get(N('Subtype')))) === '/Image' ? [] : [[item,scope]];
+    if(!(item instanceof PDFDict)) return [];
+    const mask = find(item.get(N('SMask'))), font = find(item.get(N('Font'))), glyphs = find(item.get(N('CharProcs'))), own = find(item.get(N('Resources')));
+    return [
+      ...(mask instanceof PDFDict ? contentOf(mask.get(N('G')),scope) : []), ...(font instanceof PDFArray ? contentOf(font.get(0),scope) : []),
+      ...(glyphs instanceof PDFDict ? glyphs.values().flatMap(glyph => contentOf(glyph,own instanceof PDFDict ? own : scope)) : [])
+    ];
+  };
+  // The entries of `resources` that content may draw, and the forms sharing the dictionary.
+  // Content without its own dictionary, or without an entry for the name, takes the page's.
+  const drawnBy = (streams,resources) => {
+    const used = new Set(), forms = [], seen = new Map(), queue = streams.map(stream => [stream,resources]);
+    while(queue.length){
+      const [stream,outer] = queue.pop(); if(!(stream instanceof PDFStream)) continue;
+      const own = find(stream.dict.get(N('Resources'))), scope = own instanceof PDFDict ? own : outer;
+      if(!seen.has(stream)) seen.set(stream,new Set()); else if(seen.get(stream).has(scope)) continue;
+      seen.get(stream).add(scope); if(own === resources) forms.push(stream.dict);
+      for(const name of namesIn(stream)) for(const kind of shared){
+        let value = scope === resources ? undefined : lookUp(scope,kind,name);
+        if(value === undefined && (value = lookUp(resources,kind,name))) used.add(value);
+        if(value) queue.push(...contentOf(value,scope));
+      }
+    }
+    return { used, forms };
+  };
+  // Drops the entries of other pages that none of the owners' content draws.
+  const trimResources = (resources,streams,owners) => {
+    if(!(resources instanceof PDFDict) || trimmed.has(resources)) return;
+    let drop = shared.flatMap(kind => entries(resources,kind).filter(([,value]) => elsewhere.has(value)).map(([key,value]) => ({ kind, key, value })));
+    if(!drop.length){ trimmed.add(resources); return; }
+    let drawn; try{ drawn = drawnBy(streams,resources); }catch(_){ return; }   // unreadable content: keep whatever it might draw
+    drop = drop.filter(entry => !drawn.used.has(entry.value));
+    if(!drop.length) return;
+    const own = resources.clone(context), ref = context.register(own); trimmed.add(own);
+    for(const kind of new Set(drop.map(entry => entry.kind))){
+      const group = find(own.get(N(kind))).clone(context);
+      for(const entry of drop) if(entry.kind === kind) group.delete(entry.key);
+      own.set(N(kind),group);
+    }
+    for(const owner of [...owners,...drawn.forms]) owner.set(N('Resources'),ref);
+  };
+
+  // Everything still reachable from the kept pages must lead to no other page.
+  const foreignTypes = new Set(['/Bead','/Thread','/DPart','/StructElem','/StructTreeRoot']);
+  const foreign = item => item instanceof PDFPageLeaf || item instanceof PDFPageTree || item instanceof PDFCatalog || theirs.has(item) || item instanceof PDFDict && foreignTypes.has(String(item.get(N('Type'))));
+  const queue = [], seen = new Set(), follow = item => { if(item instanceof PDFDict || item instanceof PDFArray || item instanceof PDFStream) queue.push(item); };
+  const resourcesOf = node => find(node.getInheritableAttribute(N('Resources'))), sharing = new Map();
+  for(const node of kept){
+    node.delete(N('B')); node.delete(N('DPart'));
+    const contents = find(node.get(N('Contents'))), resources = resourcesOf(node);
+    if(!sharing.has(resources)) sharing.set(resources,{ owners:[], streams:[] });
+    sharing.get(resources).owners.push(node);
+    sharing.get(resources).streams.push(...(contents instanceof PDFArray ? contents.asArray().map(find) : [contents]),...appearances(node));
+  }
+  for(const [resources,{ owners, streams }] of sharing) trimResources(resources,streams,owners);
+  for(const node of kept){ follow(resourcesOf(node)); queue.push(node); }
+  while(queue.length){
+    const item = queue.pop(); if(seen.has(item)) continue;
+    seen.add(item);
+    if(item instanceof PDFArray){
+      for(let i=item.size()-1;i>=0;i--){ const value = find(item.get(i)); if(foreign(value)) item.remove(i); else follow(value); }
+      continue;
+    }
+    const dict = item instanceof PDFStream ? item.dict : item;
+    const glyphs = find(dict.get(N('CharProcs'))), content = item instanceof PDFStream ? [item] : glyphs instanceof PDFDict ? glyphs.values().map(find) : null;
+    if(content) trimResources(find(dict.get(N('Resources'))),content,[dict]);
+    if(ours.has(dict)){
+      const kids = find(dict.get(N('Kids')));
+      if(kids instanceof PDFArray) for(let i=kids.size()-1;i>=0;i--) if(!ours.has(find(kids.get(i)))) kids.remove(i);
+    }
+    for(const [key,entry] of dict.entries()){
+      if(kept.has(dict) && key === N('Parent')) continue;
+      const value = find(entry); if(foreign(value)) dict.delete(key); else follow(value);
+    }
+  }
+}
+function linkCopiedPages(out, list){
+  const { PDFArray, PDFDict, PDFName } = PDFLib, N = PDFName.of, context = out.context, copies = out.getPages();
+  copies.forEach((page,n) => {
+    mapPageLinks(context,page.node,value => {
+      const to = context.lookup(value), index = to instanceof PDFArray ? keptIndex(to.get(0)) : -1, { docId, srcIndex } = list[n];
+      if(index < 0) return to;               // linked already through a shared action
+      // A repeated page that links to itself stays on its own copy.
+      const target = srcIndex === index ? n : list.findIndex(p => p.docId === docId && p.srcIndex === index);
+      to.set(0,copies[target].ref); return to;
+    });
+    const annots = context.lookup(page.node.get(N('Annots')));
+    if(annots instanceof PDFArray) for(const value of annots.asArray()){ const annot = context.lookup(value); if(annot instanceof PDFDict) annot.set(N('P'),page.ref); }
+  });
 }
 
 function downloadPdf(bytes,name){
